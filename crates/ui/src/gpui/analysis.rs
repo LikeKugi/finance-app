@@ -30,6 +30,9 @@ use super::selectable::{selectable_message, selectable_text};
 const NONE_LABEL: &str = "Все";
 const DASHBOARD_CATEGORY_LIMIT: usize = 5;
 
+const FOOTER_NOTE: &str = "Регулярные расходы входят в общую сумму расходов и определяются текущим признаком категории. Доли рассчитаны внутри каждой валюты. В подробном анализе используются отдельные фильтры.";
+const FOOTER_BALANCE_WARNING: &str = "Сальдо отражает только доходы и расходы, а не остатки на счетах. Переводы между своими счетами в него не входят. RUB и USD не пересчитываются.";
+
 type Choice = Entity<SelectState<Vec<SharedString>>>;
 type CategoryChoice = Entity<SelectState<Vec<CategoryFilterItem>>>;
 
@@ -613,40 +616,6 @@ impl AnalysisPage {
                             .into_any_element(),
                     ))
                     .child(filter(
-                        "Категория доходов",
-                        260.0,
-                        income_set.then(|| {
-                            clear(Self::clear_button(
-                                "analysis-clear-income",
-                                "Очистить категорию доходов",
-                                cx,
-                                |page, window, cx| page.clear_category(true, window, cx),
-                            ))
-                        }),
-                        div()
-                            .id("income-category-select")
-                            .child(
-                                Select::new(&self.income.select)
-                                    .placeholder(NONE_LABEL)
-                                    .small(),
-                            )
-                            .when_some(
-                                self.income
-                                    .select
-                                    .read(cx)
-                                    .selected_index(cx)
-                                    .map(|ix| ix.row)
-                                    .and_then(|row| self.income.labels.get(row).cloned())
-                                    .filter(|label| label != NONE_LABEL),
-                                |el, tooltip| {
-                                    el.tooltip(move |window, cx| {
-                                        ComponentTooltip::new(tooltip.clone()).build(window, cx)
-                                    })
-                                },
-                            )
-                            .into_any_element(),
-                    ))
-                    .child(filter(
                         "Категория расходов",
                         260.0,
                         expense_set.then(|| {
@@ -671,6 +640,40 @@ impl AnalysisPage {
                                     .selected_index(cx)
                                     .map(|ix| ix.row)
                                     .and_then(|row| self.expense.labels.get(row).cloned())
+                                    .filter(|label| label != NONE_LABEL),
+                                |el, tooltip| {
+                                    el.tooltip(move |window, cx| {
+                                        ComponentTooltip::new(tooltip.clone()).build(window, cx)
+                                    })
+                                },
+                            )
+                            .into_any_element(),
+                    ))
+                    .child(filter(
+                        "Категория доходов",
+                        260.0,
+                        income_set.then(|| {
+                            clear(Self::clear_button(
+                                "analysis-clear-income",
+                                "Очистить категорию доходов",
+                                cx,
+                                |page, window, cx| page.clear_category(true, window, cx),
+                            ))
+                        }),
+                        div()
+                            .id("income-category-select")
+                            .child(
+                                Select::new(&self.income.select)
+                                    .placeholder(NONE_LABEL)
+                                    .small(),
+                            )
+                            .when_some(
+                                self.income
+                                    .select
+                                    .read(cx)
+                                    .selected_index(cx)
+                                    .map(|ix| ix.row)
+                                    .and_then(|row| self.income.labels.get(row).cloned())
                                     .filter(|label| label != NONE_LABEL),
                                 |el, tooltip| {
                                     el.tooltip(move |window, cx| {
@@ -941,14 +944,14 @@ impl AnalysisPage {
             }
         }
         dashboard
-            .child(div().text_sm().text_color(muted).child("Регулярные расходы входят в общую сумму расходов и определяются текущим признаком категории. Доли рассчитаны внутри каждой валюты. В подробном анализе используются отдельные фильтры."))
-            .child(div().text_sm().text_color(muted).child("Сальдо отражает только доходы и расходы, а не остатки на счетах. Переводы между своими счетами в него не входят. RUB и USD не пересчитываются."))
     }
 }
 
 impl Render for AnalysisPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let danger = cx.theme().danger;
+        let warning = cx.theme().warning;
+        let muted = cx.theme().muted_foreground;
         let mut root = div().size_full().flex().flex_col().gap_2().p_3();
         let header = div()
             .flex()
@@ -1023,7 +1026,17 @@ impl Render for AnalysisPage {
                 } else {
                     div().flex_1().into_any_element()
                 };
-                root.child(body)
+                root = root.child(body);
+                root.child(selectable_message(
+                    "analysis-footer-note",
+                    FOOTER_NOTE,
+                    muted,
+                ))
+                .child(selectable_message(
+                    "analysis-footer-balance-warning",
+                    FOOTER_BALANCE_WARNING,
+                    warning,
+                ))
             }
         }
     }
