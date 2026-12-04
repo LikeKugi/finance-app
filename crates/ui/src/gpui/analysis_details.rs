@@ -11,7 +11,7 @@ use chrono::{Local, NaiveDate};
 use finance_core::{
     AnalysisSlice, AnalysisSliceQuery, AnalysisSliceReport, AnalysisSliceRow, Bank, Category,
     Currency, ExpensePlace, PaymentDocument, PaymentDocumentFilter, RegularExpenseFilter,
-    TransactionKind,
+    TransactionKind, ANALYSIS_UNSPECIFIED_GROUP_ID,
 };
 use finance_db::Database;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -200,6 +200,45 @@ fn payment_cards(cards: &[PaymentDocument], bank_filter: Option<i64>) -> Vec<Str
                 .map(card_label),
         )
         .collect()
+}
+
+/// Переподписывает группы отчёта так же, как подписаны опции соответствующих фильтров.
+///
+/// В «Общей аналитике» это полный путь категории, в «По карточкам» — подпись
+/// карты из фильтра способа оплаты. Группа без карты показывает «Не по карте».
+/// Остальные срезы сохраняют подписи из отчёта; неизвестные id не теряют исходную подпись.
+fn relabel_report_rows(
+    report: &AnalysisSliceReport,
+    slice: AnalysisSlice,
+    categories: &[Category],
+    cards: &[PaymentDocument],
+) -> AnalysisSliceReport {
+    if !matches!(slice, AnalysisSlice::Overall | AnalysisSlice::Cards) {
+        return report.clone();
+    }
+
+    let mut relabeled = report.clone();
+    if slice == AnalysisSlice::Overall {
+        let labels: HashMap<i64, String> = category_tree_labels(categories).into_iter().collect();
+        for row in &mut relabeled.rows {
+            if let Some(label) = labels.get(&row.group_id) {
+                row.group_name = label.clone();
+            }
+        }
+    } else {
+        let labels: HashMap<i64, String> = cards
+            .iter()
+            .map(|card| (card.id, card_label(card)))
+            .collect();
+        for row in &mut relabeled.rows {
+            if row.group_id == ANALYSIS_UNSPECIFIED_GROUP_ID {
+                row.group_name = NO_CARD_LABEL.to_owned();
+            } else if let Some(label) = labels.get(&row.group_id) {
+                row.group_name = label.clone();
+            }
+        }
+    }
+    relabeled
 }
 
 fn slices_for(kind: TransactionKind) -> Vec<AnalysisSlice> {
@@ -1372,9 +1411,12 @@ impl DetailedAnalysisPage {
             let result = task.await;
             let _ = this.update(cx, |page, cx| {
                 if page.tracker.accept(generation, key, result) {
-                    if let Some(report) = page.tracker.current_report() {
+                    let relabeled = page.tracker.current_report().map(|report| {
+                        relabel_report_rows(report, page.slice, &page.categories, &page.cards)
+                    });
+                    if let Some(report) = relabeled {
                         page.table.update(cx, |table, cx| {
-                            table.delegate_mut().set_report(report);
+                            table.delegate_mut().set_report(&report);
                             cx.notify();
                         });
                     }
@@ -1781,13 +1823,14 @@ mod tests {
     use super::{
         chart_column, currency_index, default_widths, headers_for, index_for_slice,
         migrate_legacy_widths, parse_widths_for_kind, payment_filter_from_index,
-        payment_filter_index, regular_filter_index, regular_label, slices_for, summary_lines,
-        AnalysisSliceTable, RequestTracker, COL_AMOUNT, COL_GROUP, EXPENSE_DEFAULT_WIDTHS,
-        INCOME_DEFAULT_WIDTHS,
+        payment_filter_index, regular_filter_index, regular_label, relabel_report_rows, slices_for,
+        summary_lines, AnalysisSliceTable, RequestTracker, COL_AMOUNT, COL_GROUP,
+        EXPENSE_DEFAULT_WIDTHS, INCOME_DEFAULT_WIDTHS, NO_CARD_LABEL,
     };
     use finance_core::{
-        AnalysisSlice, AnalysisSliceItem, AnalysisSliceReport, AnalysisSliceRow, Currency,
-        PaymentDocumentFilter, RegularExpenseFilter, TransactionKind,
+        AnalysisSlice, AnalysisSliceItem, AnalysisSliceReport, AnalysisSliceRow, Category,
+        Currency, PaymentCardType, PaymentDocument, PaymentDocumentFilter, PaymentSystem,
+        RegularExpenseFilter, TransactionKind, ANALYSIS_UNSPECIFIED_GROUP_ID,
     };
     use gpui_kit::component::table::ColumnSort;
     use rust_decimal::Decimal;
@@ -2090,5 +2133,110 @@ mod tests {
         assert_eq!(sorted[0].group_name, "Больше");
         table.set_report(&report);
         assert_eq!(table.rows.len(), 2);
+    }
+
+    fn report_row(group_id: i64, group_name: &str) -> AnalysisSliceReport {
+        AnalysisSliceReport {
+            rows: vec![AnalysisSliceRow {
+                group_id,
+                group_name: group_name.to_owned(),
+                currency: Currency::Rub,
+                amount: Decimal::ONE,
+                transaction_count: 1,
+                share_percent: Decimal::from(100),
+            }],
+            totals: Vec::new(),
+            regular_totals: Vec::new(),
+        }
+    }
+
+    fn category(id: i64, name: &str, parent_id: Option<i64>) -> Category {
+        Category {
+            id,
+            name: name.to_owned(),
+            parent_id,
+            is_active: true,
+            is_regular: None,
+        }
+    }
+
+    fn payment_document(id: i64) -> PaymentDocument {
+        PaymentDocument {
+            id,
+            name: Some("Карта".to_owned()),
+            bank_id: 1,
+            bank_name: "Альфа-Банк".to_owned(),
+            payment_system: PaymentSystem::Mir,
+            card_type: PaymentCardType::Debit,
+            amount: Decimal::ONE,
+            currency: Some(Currency::Rub),
+            due_date: None,
+            grace_period_days: None,
+            next_payment_amount: None,
+            affects_deposit_rate: false,
+            min_monthly_spend: None,
+            linked_savings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn overall_rows_use_full_category_path_from_filter() {
+        let categories = [
+            category(1, "Транспорт", None),
+            category(2, "Разное", Some(1)),
+        ];
+        let report = report_row(2, "Разное");
+
+        assert_eq!(
+            relabel_report_rows(&report, AnalysisSlice::Overall, &categories, &[]).rows[0]
+                .group_name,
+            "Транспорт > Разное"
+        );
+    }
+
+    #[test]
+    fn card_rows_use_payment_filter_labels_and_no_card_label() {
+        let report = AnalysisSliceReport {
+            rows: vec![
+                AnalysisSliceRow {
+                    group_id: ANALYSIS_UNSPECIFIED_GROUP_ID,
+                    group_name: "Не указано".to_owned(),
+                    currency: Currency::Rub,
+                    amount: Decimal::ONE,
+                    transaction_count: 1,
+                    share_percent: Decimal::from(50),
+                },
+                AnalysisSliceRow {
+                    group_id: 7,
+                    group_name: "Карта".to_owned(),
+                    currency: Currency::Rub,
+                    amount: Decimal::ONE,
+                    transaction_count: 1,
+                    share_percent: Decimal::from(50),
+                },
+            ],
+            totals: Vec::new(),
+            regular_totals: Vec::new(),
+        };
+
+        let rows =
+            relabel_report_rows(&report, AnalysisSlice::Cards, &[], &[payment_document(7)]).rows;
+
+        assert_eq!(rows[0].group_name, NO_CARD_LABEL);
+        assert_eq!(rows[0].group_name, "Не по карте");
+        assert_eq!(
+            rows[1].group_name,
+            "Карта - Альфа-Банк - MIR (дебетовая; RUB)"
+        );
+    }
+
+    #[test]
+    fn other_slices_keep_report_labels() {
+        let report = report_row(1, "Альфа-Банк");
+
+        assert_eq!(
+            relabel_report_rows(&report, AnalysisSlice::Banks, &[], &[]).rows[0].group_name,
+            "Альфа-Банк"
+        );
     }
 }
