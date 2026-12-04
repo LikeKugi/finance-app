@@ -14,6 +14,7 @@ use super::selectable::selectable_text;
 use super::settings::{register_project_themes, SettingsPage, StartFullscreenPreference};
 use super::transactions::TransactionsPage;
 use super::transfers::TransfersPage;
+use super::update::{check_for_update, UpdateAvailabilityPreference, UpdateCheck, UpdatePrompt};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
@@ -78,6 +79,7 @@ struct AppShell {
     payment_documents: Entity<PaymentDocumentsPage>,
     analysis: Entity<AnalysisPage>,
     settings: Entity<SettingsPage>,
+    update_prompt: Entity<UpdatePrompt>,
 }
 
 impl AppShell {
@@ -108,6 +110,27 @@ impl AppShell {
     fn run_home_action(&mut self, action: HomeAction, window: &mut Window, cx: &mut Context<Self>) {
         self.activate(home_action_tab(action), window, cx);
         cx.notify();
+    }
+
+    /// Запускает однократную проверку в фоне и показывает результат в углу окна.
+    fn check_updates(&self, current_version: &'static str, cx: &mut Context<Self>) {
+        let prompt = self.update_prompt.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { check_for_update(current_version) });
+        cx.spawn(async move |_, cx| match task.await {
+            Ok(UpdateCheck::Newer(info)) => {
+                prompt.update(cx, |prompt, cx| prompt.show(info, cx));
+            }
+            Ok(UpdateCheck::Current) => {}
+            Ok(UpdateCheck::Unavailable(reason)) => {
+                tracing::warn!("Проверка обновлений пропущена: {reason}");
+            }
+            Err(error) => {
+                tracing::warn!("Не удалось проверить обновления: {error}");
+            }
+        })
+        .detach();
     }
 
     fn render_home_section<const N: usize>(
@@ -330,6 +353,7 @@ impl Render for AppShell {
         if fullscreen_controls_visible {
             root = root.child(self.render_fullscreen_controls(cx));
         }
+        root = root.child(self.update_prompt.clone().into_any_element());
         root
     }
 }
@@ -342,6 +366,8 @@ pub fn run(database: Database, database_path: PathBuf, app_version: &'static str
             register_project_themes(cx);
             let database = Rc::new(database);
             let start_fullscreen = StartFullscreenPreference::load(&database);
+            let update_check = UpdateAvailabilityPreference::load(&database);
+            let check_updates = update_check.enabled;
             let min_size = size(px(1280.0), px(720.0));
             let options = WindowOptions {
                 window_bounds: start_fullscreen
@@ -372,11 +398,13 @@ pub fn run(database: Database, database_path: PathBuf, app_version: &'static str
                         database_path.clone(),
                         app_version,
                         start_fullscreen,
+                        update_check,
                         window,
                         cx,
                     )
                 });
-                cx.new(|_| AppShell {
+                let update_prompt = cx.new(|_| UpdatePrompt::new());
+                let shell = cx.new(|_| AppShell {
                     active: PageTab::Home,
                     quick_form,
                     income,
@@ -387,7 +415,12 @@ pub fn run(database: Database, database_path: PathBuf, app_version: &'static str
                     payment_documents,
                     analysis,
                     settings,
-                })
+                    update_prompt,
+                });
+                if check_updates {
+                    shell.update(cx, |shell, cx| shell.check_updates(app_version, cx));
+                }
+                shell
             })
             .expect("не удалось открыть окно");
         });

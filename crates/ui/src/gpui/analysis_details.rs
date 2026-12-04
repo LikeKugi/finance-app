@@ -540,6 +540,20 @@ fn chart_column(kind: TransactionKind) -> usize {
     }
 }
 
+fn column_sort_for(
+    kind: TransactionKind,
+    col_ix: usize,
+    sort: Option<(usize, ColumnSort)>,
+) -> Option<ColumnSort> {
+    if col_ix == chart_column(kind) {
+        return None;
+    }
+    Some(
+        sort.filter(|(column, _)| *column == col_ix)
+            .map_or(ColumnSort::Default, |(_, direction)| direction),
+    )
+}
+
 fn sort_analysis_slice_rows(
     rows: &mut [AnalysisSliceRow],
     sort: Option<(usize, ColumnSort)>,
@@ -610,23 +624,18 @@ impl TableDelegate for AnalysisSliceTable {
     }
 
     fn column(&self, col_ix: usize, _: &App) -> Column {
-        let is_chart = col_ix == chart_column(self.kind);
-        let direction = if is_chart {
-            ColumnSort::Default
-        } else {
-            self.sort
-                .filter(|(column, _)| *column == col_ix)
-                .map_or(ColumnSort::Default, |(_, direction)| direction)
-        };
-        Column::new(
+        let mut column = Column::new(
             headers_for(self.kind)[col_ix],
             headers_for(self.kind)[col_ix],
         )
         .width(px(self.widths[col_ix]))
         .min_width(px(minimum_widths(self.kind)[col_ix]))
-        .resizable(!is_chart)
-        .movable(false)
-        .sort(direction)
+        .resizable(col_ix != chart_column(self.kind))
+        .movable(false);
+        if let Some(direction) = column_sort_for(self.kind, col_ix, self.sort) {
+            column = column.sort(direction);
+        }
+        column
     }
 
     fn perform_sort(
@@ -1821,8 +1830,8 @@ impl Render for DetailedAnalysisPage {
 #[cfg(test)]
 mod tests {
     use super::{
-        chart_column, currency_index, default_widths, headers_for, index_for_slice,
-        migrate_legacy_widths, parse_widths_for_kind, payment_filter_from_index,
+        chart_column, column_sort_for, currency_index, default_widths, headers_for,
+        index_for_slice, migrate_legacy_widths, parse_widths_for_kind, payment_filter_from_index,
         payment_filter_index, regular_filter_index, regular_label, relabel_report_rows, slices_for,
         summary_lines, AnalysisSliceTable, RequestTracker, COL_AMOUNT, COL_GROUP,
         EXPENSE_DEFAULT_WIDTHS, INCOME_DEFAULT_WIDTHS, NO_CARD_LABEL,
@@ -2006,6 +2015,30 @@ mod tests {
         );
         assert_eq!(chart_column(TransactionKind::Income), 5);
         assert_eq!(chart_column(TransactionKind::Expense), 6);
+    }
+
+    #[test]
+    fn chart_column_is_not_sortable_in_income_and_expense_tables() {
+        for kind in [TransactionKind::Income, TransactionKind::Expense] {
+            let chart = chart_column(kind);
+
+            assert_eq!(
+                column_sort_for(kind, chart, Some((chart, ColumnSort::Ascending))),
+                None
+            );
+            assert_eq!(
+                column_sort_for(kind, chart, Some((COL_GROUP, ColumnSort::Descending))),
+                None
+            );
+            assert_eq!(
+                column_sort_for(kind, COL_GROUP, Some((chart, ColumnSort::Ascending))),
+                Some(ColumnSort::Default)
+            );
+            assert_eq!(
+                column_sort_for(kind, COL_GROUP, Some((COL_GROUP, ColumnSort::Descending))),
+                Some(ColumnSort::Descending)
+            );
+        }
     }
 
     #[test]

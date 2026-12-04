@@ -39,3 +39,6 @@
 
 
 - The general analysis dashboard shows up to five largest categories per transaction kind and currency, ordered by exact amount; the limit does not affect totals or regular-expense subtotals. Detailed analysis retains its independently stored filters. The dashboard presents regular expenses as a subset of all expenses using the current category flag, and reports transaction balance rather than account balances.
+- Automatic update checking is opt-in and stored as `check_updates` in the existing `app_settings` table; no migration is added. When enabled, the UI performs one background request to `https://api.github.com/repos/LikeKugi/finance-app/releases/latest` at startup (the API for the `https://github.com/LikeKugi/finance-app/releases` page). It compares the latest non-prerelease tag as semantic version against the `finance-app` package version passed into `finance_ui::run`, and offers a download only when the release is newer. Network failure, rate limiting, or an invalid response is logged and leaves the app usable offline. The bottom-right prompt opens a Windows `.exe`/`.msi` asset when GitHub exposes one and otherwise the release page; only HTTPS URLs on GitHub domains are accepted. Enabling the setting takes effect on the next launch.
+
+

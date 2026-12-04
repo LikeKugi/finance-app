@@ -8,12 +8,16 @@ chrono.workspace = true
 gpui-kit.workspace = true
 finance-core = { path = "../core" }
 finance-db = { path = "../db" }
+reqwest = { package = "gpui-pre-reqwest", version = "0.12.15", default-features = false, features = [
+    "blocking",
+    "json",
+    "rustls-tls-native-roots",
+] }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal"] }
 rust_decimal.workspace = true
-tracing.workspace = true
-
-[dev-dependencies]
+semver = "1"
 serde_json = "1"
+tracing.workspace = true
 
 [lints]
 workspace = true

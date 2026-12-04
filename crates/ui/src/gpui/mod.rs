@@ -15,5 +15,6 @@ mod shell;
 mod support;
 mod transactions;
 mod transfers;
+mod update;
 
 pub use shell::run;

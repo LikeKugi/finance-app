@@ -1671,8 +1671,10 @@ dependencies = [
  "finance-core",
  "finance-db",
  "gpui-kit",
+ "gpui-pre-reqwest",
  "rfd",
  "rust_decimal",
+ "semver",
  "serde_json",
  "tracing",
 ]
@@ -2538,6 +2540,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "encoding_rs",
+ "futures-channel",
  "futures-core",
  "futures-util",
  "h2",

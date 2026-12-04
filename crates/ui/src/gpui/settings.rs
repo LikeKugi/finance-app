@@ -18,6 +18,7 @@ use gpui_kit::*;
 use rfd::FileDialog;
 
 use super::selectable::{selectable_message, selectable_text};
+use super::update::{UpdateAvailabilityPreference, SETTINGS_KEY};
 
 const LIGHT_THEME_NAME: &str = "FinanceApp Light";
 const DARK_THEME_NAME: &str = "FinanceApp Dark";
@@ -146,6 +147,8 @@ pub(crate) struct SettingsPage {
     theme: ThemePreference,
     start_fullscreen: bool,
     start_fullscreen_error: Option<String>,
+    check_updates: bool,
+    check_updates_error: Option<String>,
     message: Option<(String, bool)>,
     operation_message: Option<String>,
     busy: bool,
@@ -157,6 +160,7 @@ impl SettingsPage {
         database_path: PathBuf,
         app_version: &'static str,
         start_fullscreen: StartFullscreenPreference,
+        update_check: UpdateAvailabilityPreference,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -167,6 +171,8 @@ impl SettingsPage {
             theme: ThemePreference::System,
             start_fullscreen: start_fullscreen.enabled,
             start_fullscreen_error: start_fullscreen.error,
+            check_updates: update_check.enabled,
+            check_updates_error: update_check.error,
             message: None,
             operation_message: None,
             busy: false,
@@ -220,6 +226,21 @@ impl SettingsPage {
             Ok(()) => {
                 self.start_fullscreen = enabled;
                 self.start_fullscreen_error = None;
+            }
+            Err(error) => self.message = Some((error.to_string(), true)),
+        }
+        cx.notify();
+    }
+
+    fn select_check_updates(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if enabled == self.check_updates {
+            return;
+        }
+        let value = if enabled { "true" } else { "false" };
+        match finance_db::set_app_setting(&self.database, SETTINGS_KEY, value) {
+            Ok(()) => {
+                self.check_updates = enabled;
+                self.check_updates_error = None;
             }
             Err(error) => self.message = Some((error.to_string(), true)),
         }
@@ -398,6 +419,29 @@ impl Render for SettingsPage {
                     .when_some(self.start_fullscreen_error.clone(), |p, text| {
                         p.child(selectable_message(
                             "settings-start-fullscreen-error",
+                            text,
+                            cx.theme().danger,
+                        ))
+                    }),
+            )
+            .child(
+                panel()
+                    .child(heading("Автоматически проверять обновления"))
+                    .child(
+                        Checkbox::new("check-updates")
+                            .label("Проверять обновления при запуске приложения")
+                            .checked(self.check_updates)
+                            .on_click(cx.listener(|page, checked: &bool, _, cx| {
+                                page.select_check_updates(*checked, cx);
+                            })),
+                    )
+                    .child(selectable_text(
+                        "settings-update-check-note",
+                        "Проверка выполняется при запуске приложения через GitHub Releases. Если доступна новая версия, в правом нижнем углу появится предложение скачать. Без сети приложение работает обычным образом.",
+                    ))
+                    .when_some(self.check_updates_error.clone(), |p, text| {
+                        p.child(selectable_message(
+                            "settings-update-check-error",
                             text,
                             cx.theme().danger,
                         ))
