@@ -44,6 +44,7 @@ use super::support::{
 
 const NONE_LABEL: &str = "Все";
 const NO_CARD_LABEL: &str = "Не по карте";
+const TOTAL_LABEL: &str = "Итого";
 const LEGACY_COLUMN_WIDTHS_KEY: &str = "table_columns.analytics_details.v1";
 const INCOME_COLUMN_WIDTHS_KEY: &str = "table_columns.analytics_details.income.v1";
 const EXPENSE_COLUMN_WIDTHS_KEY: &str = "table_columns.analytics_details.expense.v1";
@@ -221,7 +222,7 @@ fn summary_lines(kind: TransactionKind, report: &AnalysisSliceReport) -> Vec<Str
         .iter()
         .map(|total| {
             format!(
-                "Итого {}: {} {}; операций: {}",
+                "{TOTAL_LABEL} {}: {} {}; операций: {}",
                 total.currency.code(),
                 format_currency(&total.amount, 2),
                 total.currency.code(),
@@ -232,7 +233,7 @@ fn summary_lines(kind: TransactionKind, report: &AnalysisSliceReport) -> Vec<Str
     if kind == TransactionKind::Expense {
         lines.extend(report.regular_totals.iter().map(|total| {
             format!(
-                "Итого по регулярным {}: {} {}; операций: {}",
+                "{TOTAL_LABEL} по регулярным {}: {} {}; операций: {}",
                 total.currency.code(),
                 format_currency(&total.amount, 2),
                 total.currency.code(),
@@ -1742,12 +1743,16 @@ impl Render for DetailedAnalysisPage {
         } else {
             div().flex_1().into_any_element()
         };
-        let mut footer = div().flex().flex_col().gap_1().children(
-            summaries
-                .into_iter()
-                .enumerate()
-                .map(|(index, line)| selectable_text(("analysis-details-total", index), line)),
-        );
+        let mut footer =
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(summaries.into_iter().enumerate().map(|(index, line)| {
+                    div()
+                        .font_weight(FontWeight::BOLD)
+                        .child(selectable_text(("analysis-details-total", index), line))
+                }));
         if self.slice == AnalysisSlice::Deposits {
             let meaning = if self.kind == TransactionKind::Income {
                 "Пополнения вкладов по журналу переводов: это не доходы и не проценты."
