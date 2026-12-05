@@ -29,6 +29,10 @@ At startup, FinanceApp automatically upgrades databases with a recognized, conti
 
 Transaction dates and the income/expense date filters can be entered manually in `YYYY-MM-DD` format or selected from the calendar button. Date filters remain optional and can be cleared by deleting their text.
 
+## MCP server
+
+FinanceApp includes an MCP server that lets compatible AI clients access app tools. For setup instructions, see [How to connect the MCP server](docs/kak-podklyuchit-mcp-server.md).
+
 ## Build and run
 
 Install the Rust stable toolchain if needed:
