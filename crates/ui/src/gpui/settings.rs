@@ -9,8 +9,9 @@ use std::sync::{Arc, Mutex};
 use finance_db::Database;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::dialog::AlertDialog;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::clipboard::Clipboard;
+use gpui_kit::component::dialog::{AlertDialog, Dialog, DialogClose, DialogFooter};
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
@@ -157,7 +158,6 @@ pub(crate) struct SettingsPage {
     busy: bool,
     mcp: Result<Arc<Mutex<finance_mcp::Controller>>, String>,
     mcp_address: Entity<InputState>,
-    mcp_key: Option<String>,
     mcp_keys: Vec<finance_mcp::KeyInfo>,
     mcp_message: Option<String>,
 }
@@ -203,7 +203,6 @@ impl SettingsPage {
             busy: false,
             mcp,
             mcp_address,
-            mcp_key: None,
             mcp_keys: Vec::new(),
             mcp_message: None,
         };
@@ -271,7 +270,12 @@ impl SettingsPage {
         cx.notify();
     }
 
-    fn create_mcp_key(&mut self, permission: finance_mcp::Permission, cx: &mut Context<Self>) {
+    fn generate_mcp_key(
+        &mut self,
+        permission: finance_mcp::Permission,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let result = self
             .mcp
             .as_ref()
@@ -286,13 +290,96 @@ impl SettingsPage {
             });
         match result {
             Ok(key) => {
-                self.mcp_key = Some(key);
                 self.mcp_message = None;
                 self.reload_mcp_keys();
+                self.open_generated_key_dialog(key, window, cx);
             }
-            Err(e) => self.mcp_message = Some(e),
+            Err(error) => self.mcp_message = Some(error),
         }
         cx.notify();
+    }
+
+    /// Показывает созданный ключ один раз в модальном окне с копированием.
+    fn open_generated_key_dialog(&self, key: String, window: &mut Window, cx: &mut Context<Self>) {
+        let key_input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx);
+            input.set_value(key.clone(), window, cx);
+            input
+        });
+        let copy_value = key.clone();
+        window.open_dialog(cx, move |dialog: Dialog, _, _| {
+            dialog
+                .title("Новый ключ доступа")
+                .width(px(560.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(selectable_text(
+                            "mcp-generated-key-warning",
+                            "Скопируйте ключ сейчас: повторно показать его нельзя.",
+                        ))
+                        .child(Input::new(&key_input).readonly(true).w_full()),
+                )
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Clipboard::new("mcp-generated-key-copy")
+                                .label("Копировать ключ")
+                                .value(copy_value.clone())
+                                .tooltip("Скопировать ключ в буфер обмена")
+                                .accessibility_label("Копировать ключ"),
+                        )
+                        .child(DialogClose::new().trigger(|button| button.label("Закрыть"))),
+                )
+        });
+    }
+
+    /// Показывает готовый JSON для настройки MCP-клиента.
+    fn open_mcp_client_json_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let address = self.mcp_address.read(cx).value().to_string();
+        let json = match mcp_client_json(&mcp_endpoint_url(&address)) {
+            Ok(json) => json,
+            Err(error) => {
+                self.mcp_message = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        let json_input = cx.new(|cx| {
+            let mut state = TextareaState::new(window, cx).rows(12);
+            state.set_value(json.clone(), window, cx);
+            state
+        });
+        let copy_value = json;
+        window.open_dialog(cx, move |dialog: Dialog, _, _| {
+            dialog
+                .title("Настройки MCP-сервера (JSON)")
+                .width(px(560.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(selectable_text(
+                            "mcp-client-json-note",
+                            "Скопируйте этот JSON в настройки MCP-клиента и замените <token> на созданный ключ.",
+                        ))
+                        .child(Textarea::new(&json_input).readonly(true).h(px(260.0))),
+                )
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Clipboard::new("mcp-client-json-copy")
+                                .label("Копировать JSON")
+                                .value(copy_value.clone())
+                                .tooltip("Скопировать JSON в буфер обмена")
+                                .accessibility_label("Копировать JSON"),
+                        )
+                        .child(DialogClose::new().trigger(|button| button.label("Закрыть"))),
+                )
+        });
     }
 
     fn revoke_mcp_key(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
@@ -515,6 +602,44 @@ fn file_name(path: &Path) -> String {
         .into_owned()
 }
 
+/// Приводит адрес из формы к endpoint Streamable HTTP.
+fn mcp_endpoint_url(address: &str) -> String {
+    let trimmed = address.trim().trim_end_matches('/');
+    let address = if trimmed.is_empty() {
+        finance_mcp::DEFAULT_ADDRESS
+    } else {
+        trimmed
+    };
+    let with_scheme = if address.starts_with("http://") || address.starts_with("https://") {
+        address.to_owned()
+    } else {
+        format!("http://{address}")
+    };
+    if with_scheme.ends_with("/mcp") {
+        with_scheme
+    } else {
+        format!("{with_scheme}/mcp")
+    }
+}
+
+/// Готовит JSON для MCP-клиента; токен остаётся заполнителем, который заменяет пользователь.
+fn mcp_client_json(url: &str) -> Result<String, String> {
+    let escaped_url = serde_json::to_string(url)
+        .map_err(|error| format!("Не удалось подготовить JSON настройки MCP-клиента: {error}"))?;
+    Ok(format!(
+        r#"{{
+  "mcpServers": {{
+    "finance-app": {{
+      "url": {escaped_url},
+      "headers": {{
+        "Authorization": "Bearer <token>"
+      }}
+    }}
+  }}
+}}"#
+    ))
+}
+
 impl Render for SettingsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = ThemePreference::ALL
@@ -549,35 +674,6 @@ impl Render for SettingsPage {
             .gap_4()
             .p_3()
             .overflow_y_scrollbar()
-            .child(
-                panel()
-                    .child(heading("AI-помощник"))
-                    .child(Checkbox::new("mcp-enabled").label("Включить MCP-сервер").checked(mcp_running)
-                        .disabled(self.mcp.is_err() || self.busy)
-                        .on_click(cx.listener(|page, enabled: &bool, _, cx| page.configure_mcp(*enabled, false, cx))))
-                    .child(div().flex().gap_2().items_center()
-                        .child(div().w(px(260.0)).child(Input::new(&self.mcp_address)))
-                        .child(Button::new("mcp-apply-address").label("Применить адрес")
-                            .disabled(self.mcp.is_err() || self.busy)
-                            .on_click(cx.listener(move |page, _, _, cx| page.configure_mcp(mcp_running, true, cx)))))
-                    .child(selectable_text("mcp-network-note", "Адрес подключения: http://<адрес>:<порт>/mcp. При сетевом доступе HTTP передаёт ключи и данные без шифрования; для HTTPS используйте обратный прокси."))
-                    .child(div().flex().gap_2()
-                        .child(Button::new("mcp-create-read").label("Создать ключ: чтение").disabled(self.mcp.is_err() || self.mcp_key.is_some())
-                            .on_click(cx.listener(|page, _, _, cx| page.create_mcp_key(finance_mcp::Permission::Read, cx))))
-                        .child(Button::new("mcp-create-write").label("Создать ключ: чтение и запись").disabled(self.mcp.is_err() || self.mcp_key.is_some())
-                            .on_click(cx.listener(|page, _, _, cx| page.create_mcp_key(finance_mcp::Permission::Write, cx)))))
-                    .when_some(self.mcp_key.clone(), |panel, key| panel
-                        .child(selectable_text("mcp-key-warning", "Скопируйте ключ сейчас: повторно показать его нельзя."))
-                        .child(selectable_text("mcp-created-key", key))
-                        .child(Button::new("mcp-dismiss-key").label("Скрыть ключ").on_click(cx.listener(|page, _, _, cx| { page.mcp_key = None; cx.notify(); }))))
-                    .children(self.mcp_keys.clone().into_iter().map(|key| {
-                        let label = format!("…{} — {}", key.suffix, if key.permission == finance_mcp::Permission::Read { "только чтение" } else { "чтение и запись" });
-                        let id = key.id;
-                        div().flex().gap_2().items_center().child(label).child(Button::new(("mcp-revoke", id as usize)).label("Отозвать")
-                            .on_click(cx.listener(move |page, _, window, cx| page.revoke_mcp_key(id, window, cx))))
-                    }))
-                    .when_some(self.mcp_message.clone().or(mcp_status), |panel, error| panel.child(selectable_message("mcp-error", error, cx.theme().danger)))
-            )
             .child(
                 panel().child(heading("Тема приложения")).child(
                     RadioGroup::horizontal("theme")
@@ -643,6 +739,33 @@ impl Render for SettingsPage {
             )
             .child(
                 panel()
+                    .child(heading("AI-помощник"))
+                    .child(Checkbox::new("mcp-enabled").label("Включить MCP-сервер").checked(mcp_running)
+                        .disabled(self.mcp.is_err() || self.busy)
+                        .on_click(cx.listener(|page, enabled: &bool, _, cx| page.configure_mcp(*enabled, false, cx))))
+                    .child(div().flex().gap_2().items_center()
+                        .child(div().w(px(260.0)).child(Input::new(&self.mcp_address)))
+                        .child(Button::new("mcp-apply-address").label("Применить адрес")
+                            .disabled(self.mcp.is_err() || self.busy)
+                            .on_click(cx.listener(move |page, _, _, cx| page.configure_mcp(mcp_running, true, cx)))))
+                    .child(selectable_text("mcp-network-note", "Адрес подключения: http://<адрес>:<порт>/mcp. При сетевом доступе HTTP передаёт ключи и данные без шифрования; для HTTPS используйте обратный прокси."))
+                    .child(div().flex().gap_2()
+                        .child(Button::new("mcp-create-read").label("Сгенерировать ключ: чтение").disabled(self.mcp.is_err())
+                            .on_click(cx.listener(|page, _, window, cx| page.generate_mcp_key(finance_mcp::Permission::Read, window, cx))))
+                        .child(Button::new("mcp-create-write").label("Сгенерировать ключ: чтение и запись").disabled(self.mcp.is_err())
+                            .on_click(cx.listener(|page, _, window, cx| page.generate_mcp_key(finance_mcp::Permission::Write, window, cx))))
+                        .child(Button::new("mcp-client-json").label("Настройки MCP-клиента (JSON)…")
+                            .on_click(cx.listener(|page, _, window, cx| page.open_mcp_client_json_dialog(window, cx)))))
+                    .children(self.mcp_keys.clone().into_iter().map(|key| {
+                        let label = format!("…{} — {}", key.suffix, if key.permission == finance_mcp::Permission::Read { "только чтение" } else { "чтение и запись" });
+                        let id = key.id;
+                        div().flex().gap_2().items_center().child(label).child(Button::new(("mcp-revoke", id as usize)).label("Отозвать")
+                            .on_click(cx.listener(move |page, _, window, cx| page.revoke_mcp_key(id, window, cx))))
+                    }))
+                    .when_some(self.mcp_message.clone().or(mcp_status), |panel, error| panel.child(selectable_message("mcp-error", error, cx.theme().danger)))
+            )
+            .child(
+                panel()
                     .child(heading("Резервная копия данных"))
                     .child(
                         selectable_text(
@@ -700,7 +823,7 @@ impl Render for SettingsPage {
 
 #[cfg(test)]
 mod tests {
-    use super::{StartFullscreenPreference, ThemePreference};
+    use super::{mcp_client_json, mcp_endpoint_url, StartFullscreenPreference, ThemePreference};
     use gpui_kit::component::{ThemeMode, ThemeSet};
 
     const DARK_THEME_CONFIG: &str = include_str!("../../../../assets/themes/financeapp-dark.json");
@@ -732,6 +855,43 @@ mod tests {
                 Some(theme)
             );
         }
+    }
+
+    #[test]
+    fn mcp_endpoint_url_uses_address_from_input() {
+        assert_eq!(
+            mcp_endpoint_url("127.0.0.1:53242"),
+            "http://127.0.0.1:53242/mcp"
+        );
+        assert_eq!(
+            mcp_endpoint_url(" 127.0.0.1:53242/ "),
+            "http://127.0.0.1:53242/mcp"
+        );
+        assert_eq!(
+            mcp_endpoint_url("http://127.0.0.1:53242"),
+            "http://127.0.0.1:53242/mcp"
+        );
+        assert_eq!(
+            mcp_endpoint_url("https://mcp.example.com/mcp"),
+            "https://mcp.example.com/mcp"
+        );
+    }
+
+    #[test]
+    fn mcp_client_json_uses_address_and_token_placeholder() {
+        let json = mcp_client_json("http://127.0.0.1:53242/mcp")
+            .expect("MCP client template should be valid JSON");
+        let value: serde_json::Value =
+            serde_json::from_str(&json).expect("MCP client template should be valid JSON");
+        let server = &value["mcpServers"]["finance-app"];
+
+        assert_eq!(server["url"].as_str(), Some("http://127.0.0.1:53242/mcp"));
+        assert_eq!(
+            server["headers"]["Authorization"].as_str(),
+            Some("Bearer <token>")
+        );
+        assert!(server.get("type").is_none());
+        assert!(server.get("oauth").is_none());
     }
 
     #[test]
