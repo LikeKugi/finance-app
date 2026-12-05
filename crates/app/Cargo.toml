@@ -7,6 +7,7 @@ edition = "2021"
 anyhow.workspace = true
 directories.workspace = true
 finance-db = { path = "../db" }
+finance-mcp = { path = "../mcp" }
 finance-ui = { path = "../ui" }
 tracing.workspace = true
 tracing-appender.workspace = true

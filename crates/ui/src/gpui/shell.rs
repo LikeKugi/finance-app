@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use finance_core::TransactionKind;
 use finance_db::Database;
@@ -358,7 +359,12 @@ impl Render for AppShell {
     }
 }
 
-pub fn run(database: Database, database_path: PathBuf, app_version: &'static str) {
+pub fn run(
+    database: Database,
+    database_path: PathBuf,
+    app_version: &'static str,
+    mcp: Result<Arc<Mutex<finance_mcp::Controller>>, String>,
+) {
     application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
@@ -399,6 +405,7 @@ pub fn run(database: Database, database_path: PathBuf, app_version: &'static str
                         app_version,
                         start_fullscreen,
                         update_check,
+                        mcp.clone(),
                         window,
                         cx,
                     )
@@ -417,6 +424,36 @@ pub fn run(database: Database, database_path: PathBuf, app_version: &'static str
                     settings,
                     update_prompt,
                 });
+                if let Some(revision) = mcp
+                    .as_ref()
+                    .ok()
+                    .and_then(|controller| controller.lock().ok())
+                    .map(|controller| controller.revision())
+                {
+                    shell.update(cx, |_, cx| {
+                        cx.spawn_in(window, async move |shell, cx| {
+                            let mut last = revision.load(std::sync::atomic::Ordering::Acquire);
+                            loop {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(500))
+                                    .await;
+                                let current = revision.load(std::sync::atomic::Ordering::Acquire);
+                                if current != last {
+                                    last = current;
+                                    if shell
+                                        .update_in(cx, |shell, window, cx| {
+                                            shell.activate(shell.active, window, cx)
+                                        })
+                                        .is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                            }
+                        })
+                        .detach();
+                    });
+                }
                 if check_updates {
                     shell.update(cx, |shell, cx| shell.check_updates(app_version, cx));
                 }

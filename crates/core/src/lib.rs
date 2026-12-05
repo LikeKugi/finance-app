@@ -3,7 +3,8 @@ use std::str::FromStr;
 use chrono::NaiveDate;
 use rust_decimal::{Decimal, RoundingStrategy};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TransactionKind {
     Income,
     Expense,
@@ -69,9 +70,11 @@ impl RegularExpenseFilter {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub enum Currency {
+    #[serde(rename = "RUB")]
     Rub,
+    #[serde(rename = "USD")]
     Usd,
 }
 
@@ -87,7 +90,7 @@ impl Currency {
 }
 
 /// A currency's stored exchange rate relative to the application's primary currency.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct CurrencyDefinition {
     pub code: String,
     pub name: String,
@@ -155,7 +158,8 @@ impl FromStr for Currency {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SavingsTerm {
     Limited,
     Unlimited,
@@ -189,7 +193,8 @@ impl FromStr for SavingsTerm {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum InterestDestination {
     Reinvest,
     Withdraw,
@@ -229,7 +234,7 @@ impl FromStr for InterestDestination {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Category {
     pub id: i64,
     pub name: String,
@@ -239,21 +244,21 @@ pub struct Category {
     pub is_regular: Option<bool>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Bank {
     pub id: i64,
     pub name: String,
     pub comment: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ExpensePlace {
     pub id: i64,
     pub name: String,
     pub comment: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PriceRecord {
     pub id: i64,
     pub name: String,
@@ -296,7 +301,7 @@ pub fn validate_price(name: &str, amount: Decimal) -> Result<(), DomainError> {
     Ok(())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct FinancialTransaction {
     pub id: i64,
     pub date: NaiveDate,
@@ -324,7 +329,7 @@ pub struct AnalysisTransaction {
     pub is_regular: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct AnalysisRegularTotal {
     pub amount: Decimal,
     pub transaction_count: usize,
@@ -341,7 +346,7 @@ impl AnalysisRegularTotal {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct AnalysisCategoryTotal {
     pub kind: TransactionKind,
     pub category_id: i64,
@@ -354,7 +359,7 @@ pub struct AnalysisCategoryTotal {
     pub is_regular: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct AnalysisTotal {
     pub kind: TransactionKind,
     pub currency: Currency,
@@ -364,7 +369,7 @@ pub struct AnalysisTotal {
     pub regular: Option<AnalysisRegularTotal>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct AnalysisSummary {
     pub categories: Vec<AnalysisCategoryTotal>,
     pub totals: Vec<AnalysisTotal>,
@@ -1242,7 +1247,7 @@ mod transaction_balance_tests {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SavingsAccount {
     pub id: i64,
     pub bank_id: i64,
@@ -1292,10 +1297,12 @@ impl SavingsDetails {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum PaymentSystem {
+    #[serde(rename = "VISA")]
     Visa,
     MasterCard,
+    #[serde(rename = "MIR")]
     Mir,
 }
 
@@ -1324,7 +1331,8 @@ impl FromStr for PaymentSystem {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PaymentCardType {
     Debit,
     Credit,
@@ -1360,14 +1368,14 @@ impl FromStr for PaymentCardType {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct LinkedSavingsAccount {
     pub id: i64,
     pub title: String,
     pub is_active: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PaymentDocument {
     pub id: i64,
     pub name: Option<String>,
@@ -1745,7 +1753,8 @@ pub fn canonical_amount(amount: Decimal) -> String {
 pub const MAX_TRANSFER_COMMENT_LENGTH: usize = 500;
 
 /// Тип операции страницы «Переводы».
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TransferOperationType {
     TopUp,
     Transfer,
@@ -1826,6 +1835,12 @@ pub enum TransferEndpoint {
     Cash,
     Card(i64),
     Savings(i64),
+}
+
+impl serde::Serialize for TransferEndpoint {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_string())
+    }
 }
 
 impl TransferEndpoint {
@@ -1965,7 +1980,7 @@ impl TransferDetails {
 }
 
 /// Запись журнала переводов.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct TransferRecord {
     pub id: i64,
     pub operation_date: NaiveDate,

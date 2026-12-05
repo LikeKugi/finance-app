@@ -980,9 +980,19 @@ impl PaymentDocumentsPage {
         };
         let input = form.input(cx);
         let id = form.id;
+        let initial_amount =
+            parse_non_negative_decimal(&form.initial.amount).map_err(|error| error.to_string());
         let result = build_details(&input).and_then(|details| {
-            finance_db::save_payment_document(&self.database, id, &details)
-                .map_err(|error| error.to_string())
+            let saved = match id {
+                Some(id) => finance_db::save_payment_document_if_balance_unchanged(
+                    &self.database,
+                    id,
+                    &details,
+                    initial_amount?,
+                ),
+                None => finance_db::save_payment_document(&self.database, None, &details),
+            };
+            saved.map_err(|error| error.to_string())
         });
         match result {
             Ok(_) => {

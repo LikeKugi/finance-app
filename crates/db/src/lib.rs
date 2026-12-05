@@ -425,6 +425,8 @@ pub enum DbError {
     ImportRecoveryInProgress,
     #[error("База данных изменилась во время подготовки обновления; повторите запуск")]
     ConcurrentDatabaseModification,
+    #[error("Баланс изменился после открытия формы. Закройте форму и откройте её заново")]
+    ConcurrentBalanceModification,
     #[error("Проверка внешних ключей после миграции не пройдена: {0}")]
     ForeignKeyIntegrity(String),
     #[error("Сумма должна быть положительным числом")]
@@ -535,6 +537,13 @@ pub fn get_app_setting(connection: &Connection, key: &str) -> Result<Option<Stri
             |row| row.get(0),
         )
         .optional()?)
+}
+
+/// Returns application preferences; MCP access credentials are stored outside this database.
+pub fn list_app_settings(connection: &Connection) -> Result<Vec<(String, String)>, DbError> {
+    let mut statement = connection.prepare("SELECT key, value FROM app_settings ORDER BY key")?;
+    let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
 /// Stores an application setting without changing the database schema.
@@ -2467,6 +2476,27 @@ pub fn save_savings(
     }
 }
 
+/// Saves an edited savings account only if its balance still matches the opened form.
+pub fn save_savings_if_balance_unchanged(
+    connection: &Connection,
+    id: i64,
+    savings: &SavingsDetails,
+    expected: Decimal,
+) -> Result<i64, DbError> {
+    let transaction =
+        rusqlite::Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
+    let current: String =
+        transaction.query_row("SELECT amount FROM savings WHERE id=?1", [id], |row| {
+            row.get(0)
+        })?;
+    if parse_decimal_text(current, 0)? != expected {
+        return Err(DbError::ConcurrentBalanceModification);
+    }
+    let result = save_savings(&transaction, Some(id), savings)?;
+    transaction.commit()?;
+    Ok(result)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SavingsInterestIncomeRecipient {
     WithoutCard,
@@ -2694,6 +2724,25 @@ pub fn save_payment_document(
     id: Option<i64>,
     details: &PaymentDocumentDetails,
 ) -> Result<i64, DbError> {
+    save_payment_document_impl(connection, id, details, None)
+}
+
+/// Saves an edited card only if its balance still matches the opened form.
+pub fn save_payment_document_if_balance_unchanged(
+    connection: &Connection,
+    id: i64,
+    details: &PaymentDocumentDetails,
+    expected: Decimal,
+) -> Result<i64, DbError> {
+    save_payment_document_impl(connection, Some(id), details, Some(expected))
+}
+
+fn save_payment_document_impl(
+    connection: &Connection,
+    id: Option<i64>,
+    details: &PaymentDocumentDetails,
+    expected: Option<Decimal>,
+) -> Result<i64, DbError> {
     details.validate()?;
     let bank_exists = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM banks WHERE id = ?1)",
@@ -2704,7 +2753,18 @@ pub fn save_payment_document(
         return Err(DbError::PaymentDocumentBankUnavailable);
     }
 
-    let transaction = connection.unchecked_transaction()?;
+    let transaction =
+        rusqlite::Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
+    if let (Some(id), Some(expected)) = (id, expected) {
+        let current: String = transaction.query_row(
+            "SELECT amount FROM payment_documents WHERE id=?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        if parse_decimal_text(current, 0)? != expected {
+            return Err(DbError::ConcurrentBalanceModification);
+        }
+    }
     if let Some(id) = id {
         let incompatible = transaction.query_row(
             "SELECT EXISTS(SELECT 1 FROM incomes WHERE payment_document_id = ?1 AND (?2 <> 'debit' OR currency IS NOT ?3))",

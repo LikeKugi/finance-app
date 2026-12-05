@@ -4,7 +4,7 @@ This document describes the architecture and functionality present in the reposi
 
 ## Workspace and crate responsibilities
 
-The Cargo workspace currently contains four crates:
+The Cargo workspace currently contains five crates:
 
 | Crate | Current responsibility |
 |---|---|
@@ -12,14 +12,16 @@ The Cargo workspace currently contains four crates:
 | `finance-core` (`crates/core`) | Domain types, validation, exact decimal parsing and formatting, and transaction and analysis value types. Most implementation is currently in `src/lib.rs`. |
 | `finance-db` (`crates/db`) | SQLite initialization, schema migrations, queries, persistence operations, and database-level validation. Most implementation is currently in `src/lib.rs`; migration SQL is under `migrations/`. |
 | `finance-ui` (`crates/ui`) | Native `gpui-kit` application and Russian-language screens. The window shell and tabs are in `src/gpui/shell.rs`; each tab is a separate page in `src/gpui/`, and framework-independent helpers are in `src/gpui/support.rs`. |
+| `finance-mcp` (`crates/mcp`) | Optional local MCP HTTP server, access keys, and typed adapters to application operations. |
 
 There is no `finance-export` crate in the current workspace. CSV, XLSX, and SQL export functionality is not implemented.
 
 The current dependency direction is:
 
 ```text
-finance-app -> finance-ui, finance-db
-finance-ui  -> finance-core, finance-db
+finance-app -> finance-ui, finance-db, finance-mcp
+finance-ui  -> finance-core, finance-db, finance-mcp
+finance-mcp -> finance-core, finance-db
 finance-db  -> finance-core
 finance-core -> (no application crates)
 ```
@@ -84,3 +86,4 @@ An ignored release-mode database test (`analysis_slice_report_filters_100k_rows_
 - `README.md` — product overview and build instructions.
 - `docs/page-actions-and-filters.md` — page-level action and filter requirements.
 - [Form guidelines](form-guidelines.md) — Russian-language target standard for all forms; it does not imply that the current forms already comply.
+The optional MCP server, its installation-specific key store, permissions, network configuration and import lifecycle are described in [mcp.md](mcp.md). MCP writes use the same validated database operations as the interface. An atomic balance comparison prevents an older card or savings form from overwriting a balance changed while it was open.

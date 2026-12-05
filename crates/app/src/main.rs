@@ -4,6 +4,7 @@
 )]
 
 use std::fs;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use directories::BaseDirs;
@@ -43,7 +44,25 @@ fn main() -> Result<()> {
             )
         })?;
         // `run` возвращает управление после закрытия окна и освобождает соединение.
-        finance_ui::run(database, database_path.clone(), env!("CARGO_PKG_VERSION"));
+        let mcp = finance_mcp::Store::open(&app_directory.join("mcp-access.db"))
+            .map(|store| {
+                Arc::new(Mutex::new(finance_mcp::Controller::new(
+                    store,
+                    database_path.clone(),
+                )))
+            })
+            .map_err(|error| error.to_string());
+        finance_ui::run(
+            database,
+            database_path.clone(),
+            env!("CARGO_PKG_VERSION"),
+            mcp.clone(),
+        );
+        if let Ok(controller) = mcp {
+            if let Ok(mut controller) = controller.lock() {
+                controller.stop();
+            }
+        }
 
         if finance_db::has_pending_database_import(&database_path) {
             finance_db::restore_pending_database_import(&database_path)

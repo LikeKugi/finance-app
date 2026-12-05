@@ -4,12 +4,15 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use finance_db::Database;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::AlertDialog;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::radio::{Radio, RadioGroup};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Theme, ThemeMode, ThemeRegistry, WindowExt as _,
 };
@@ -152,18 +155,40 @@ pub(crate) struct SettingsPage {
     message: Option<(String, bool)>,
     operation_message: Option<String>,
     busy: bool,
+    mcp: Result<Arc<Mutex<finance_mcp::Controller>>, String>,
+    mcp_address: Entity<InputState>,
+    mcp_key: Option<String>,
+    mcp_keys: Vec<finance_mcp::KeyInfo>,
+    mcp_message: Option<String>,
 }
 
 impl SettingsPage {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Settings need the existing startup preferences and MCP controller"
+    )]
     pub(crate) fn new(
         database: Rc<Database>,
         database_path: PathBuf,
         app_version: &'static str,
         start_fullscreen: StartFullscreenPreference,
         update_check: UpdateAvailabilityPreference,
+        mcp: Result<Arc<Mutex<finance_mcp::Controller>>, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let address = mcp
+            .as_ref()
+            .ok()
+            .and_then(|c| c.lock().ok())
+            .and_then(|c| c.store().settings().ok())
+            .map(|s| s.address)
+            .unwrap_or_else(|| finance_mcp::DEFAULT_ADDRESS.to_owned());
+        let mcp_address = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder(finance_mcp::DEFAULT_ADDRESS);
+            input.set_value(address, window, cx);
+            input
+        });
         let mut page = Self {
             database,
             database_path,
@@ -176,7 +201,13 @@ impl SettingsPage {
             message: None,
             operation_message: None,
             busy: false,
+            mcp,
+            mcp_address,
+            mcp_key: None,
+            mcp_keys: Vec::new(),
+            mcp_message: None,
         };
+        page.reload_mcp_keys();
         match finance_db::get_app_setting(&page.database, "theme") {
             Ok(Some(value)) => match ThemePreference::from_setting(&value) {
                 Some(theme) => page.theme = theme,
@@ -192,6 +223,111 @@ impl SettingsPage {
         }
         page.theme.apply(window, cx);
         page
+    }
+
+    fn reload_mcp_keys(&mut self) {
+        let result = self
+            .mcp
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|controller| {
+                controller
+                    .lock()
+                    .map_err(|_| "Не удалось открыть хранилище MCP".to_owned())?
+                    .store()
+                    .keys()
+                    .map_err(|e| e.to_string())
+            });
+        match result {
+            Ok(keys) => self.mcp_keys = keys,
+            Err(error) => self.mcp_message = Some(error),
+        }
+    }
+
+    fn configure_mcp(&mut self, enabled: bool, apply_address: bool, cx: &mut Context<Self>) {
+        let address = self.mcp_address.read(cx).value().to_string();
+        let result = self
+            .mcp
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|controller| {
+                let mut controller = controller
+                    .lock()
+                    .map_err(|_| "Не удалось управлять MCP-сервером".to_owned())?;
+                let current = if enabled || apply_address {
+                    address
+                } else {
+                    controller
+                        .store()
+                        .settings()
+                        .map_err(|e| e.to_string())?
+                        .address
+                };
+                controller
+                    .configure(enabled, &current)
+                    .map_err(|e| e.to_string())
+            });
+        self.mcp_message = result.err();
+        cx.notify();
+    }
+
+    fn create_mcp_key(&mut self, permission: finance_mcp::Permission, cx: &mut Context<Self>) {
+        let result = self
+            .mcp
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|controller| {
+                controller
+                    .lock()
+                    .map_err(|_| "Не удалось открыть хранилище MCP".to_owned())?
+                    .store()
+                    .create_key(permission)
+                    .map_err(|e| e.to_string())
+            });
+        match result {
+            Ok(key) => {
+                self.mcp_key = Some(key);
+                self.mcp_message = None;
+                self.reload_mcp_keys();
+            }
+            Err(e) => self.mcp_message = Some(e),
+        }
+        cx.notify();
+    }
+
+    fn revoke_mcp_key(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity();
+        window.open_alert_dialog(cx, move |alert: AlertDialog, _, _| {
+            let this = this.clone();
+            alert
+                .title("Отозвать ключ?")
+                .description("Подключения с этим ключом потеряют доступ.")
+                .ok_text("Отозвать")
+                .cancel_text("Отмена")
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    this.update(cx, |page, cx| {
+                        let result =
+                            page.mcp
+                                .as_ref()
+                                .map_err(Clone::clone)
+                                .and_then(|controller| {
+                                    controller
+                                        .lock()
+                                        .map_err(|_| "Не удалось открыть хранилище MCP".to_owned())?
+                                        .store()
+                                        .revoke(id)
+                                        .map_err(|e| e.to_string())
+                                });
+                        page.mcp_message = result.err();
+                        if page.mcp_message.is_none() {
+                            page.reload_mcp_keys();
+                        }
+                        cx.notify();
+                    });
+                    true
+                })
+        });
     }
 
     fn select_theme(
@@ -298,6 +434,16 @@ impl SettingsPage {
     }
 
     fn start_import(&mut self, source: PathBuf, cx: &mut Context<Self>) {
+        if let Ok(controller) = &self.mcp {
+            match controller.lock() {
+                Ok(mut controller) => controller.stop(),
+                Err(_) => {
+                    self.message = Some(("Не удалось остановить MCP перед импортом".into(), true));
+                    cx.notify();
+                    return;
+                }
+            }
+        }
         let database_path = self.database_path.clone();
         self.begin(
             "Проверяется и подготавливается база для импорта…",
@@ -347,7 +493,16 @@ impl SettingsPage {
                 // Окно закрывается, `finance_ui::run` возвращается, а `app` применяет импорт.
                 cx.quit();
             }
-            Err(error) => self.message = Some((error, true)),
+            Err(error) => {
+                if let Ok(controller) = &self.mcp {
+                    if let Ok(mut controller) = controller.lock() {
+                        if let Err(resume_error) = controller.resume() {
+                            self.mcp_message = Some(resume_error.to_string());
+                        }
+                    }
+                }
+                self.message = Some((error, true));
+            }
         }
         cx.notify();
     }
@@ -370,6 +525,7 @@ impl Render for SettingsPage {
             div()
                 .flex()
                 .flex_col()
+                .flex_shrink_0()
                 .gap_2()
                 .p_3()
                 .border_1()
@@ -377,13 +533,51 @@ impl Render for SettingsPage {
                 .rounded_md()
         };
         let heading = |text: &'static str| div().font_weight(FontWeight::BOLD).child(text);
+        let (mcp_running, mcp_status) = match &self.mcp {
+            Ok(controller) => match controller.lock() {
+                Ok(controller) => (controller.running(), controller.status_error()),
+                Err(_) => (false, Some("Не удалось получить состояние MCP".to_owned())),
+            },
+            Err(error) => (false, Some(error.clone())),
+        };
 
         div()
+            .id("settings-page")
             .size_full()
             .flex()
             .flex_col()
             .gap_4()
             .p_3()
+            .overflow_y_scrollbar()
+            .child(
+                panel()
+                    .child(heading("AI-помощник"))
+                    .child(Checkbox::new("mcp-enabled").label("Включить MCP-сервер").checked(mcp_running)
+                        .disabled(self.mcp.is_err() || self.busy)
+                        .on_click(cx.listener(|page, enabled: &bool, _, cx| page.configure_mcp(*enabled, false, cx))))
+                    .child(div().flex().gap_2().items_center()
+                        .child(div().w(px(260.0)).child(Input::new(&self.mcp_address)))
+                        .child(Button::new("mcp-apply-address").label("Применить адрес")
+                            .disabled(self.mcp.is_err() || self.busy)
+                            .on_click(cx.listener(move |page, _, _, cx| page.configure_mcp(mcp_running, true, cx)))))
+                    .child(selectable_text("mcp-network-note", "Адрес подключения: http://<адрес>:<порт>/mcp. При сетевом доступе HTTP передаёт ключи и данные без шифрования; для HTTPS используйте обратный прокси."))
+                    .child(div().flex().gap_2()
+                        .child(Button::new("mcp-create-read").label("Создать ключ: чтение").disabled(self.mcp.is_err() || self.mcp_key.is_some())
+                            .on_click(cx.listener(|page, _, _, cx| page.create_mcp_key(finance_mcp::Permission::Read, cx))))
+                        .child(Button::new("mcp-create-write").label("Создать ключ: чтение и запись").disabled(self.mcp.is_err() || self.mcp_key.is_some())
+                            .on_click(cx.listener(|page, _, _, cx| page.create_mcp_key(finance_mcp::Permission::Write, cx)))))
+                    .when_some(self.mcp_key.clone(), |panel, key| panel
+                        .child(selectable_text("mcp-key-warning", "Скопируйте ключ сейчас: повторно показать его нельзя."))
+                        .child(selectable_text("mcp-created-key", key))
+                        .child(Button::new("mcp-dismiss-key").label("Скрыть ключ").on_click(cx.listener(|page, _, _, cx| { page.mcp_key = None; cx.notify(); }))))
+                    .children(self.mcp_keys.clone().into_iter().map(|key| {
+                        let label = format!("…{} — {}", key.suffix, if key.permission == finance_mcp::Permission::Read { "только чтение" } else { "чтение и запись" });
+                        let id = key.id;
+                        div().flex().gap_2().items_center().child(label).child(Button::new(("mcp-revoke", id as usize)).label("Отозвать")
+                            .on_click(cx.listener(move |page, _, window, cx| page.revoke_mcp_key(id, window, cx))))
+                    }))
+                    .when_some(self.mcp_message.clone().or(mcp_status), |panel, error| panel.child(selectable_message("mcp-error", error, cx.theme().danger)))
+            )
             .child(
                 panel().child(heading("Тема приложения")).child(
                     RadioGroup::horizontal("theme")

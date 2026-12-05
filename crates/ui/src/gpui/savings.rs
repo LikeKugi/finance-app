@@ -1389,7 +1389,27 @@ impl SavingsPage {
                 return false;
             }
         };
-        match finance_db::save_savings(&self.database, values.id, &details) {
+        let result = if let Some(id) = values.id {
+            let original = self
+                .form
+                .as_ref()
+                .and_then(|form| parse_non_negative_decimal(&form.snapshot.amount).ok());
+            match original {
+                Some(amount) => finance_db::save_savings_if_balance_unchanged(
+                    &self.database,
+                    id,
+                    &details,
+                    amount,
+                ),
+                None => {
+                    self.set_form_error("Не удалось проверить исходный баланс".into(), cx);
+                    return false;
+                }
+            }
+        } else {
+            finance_db::save_savings(&self.database, None, &details)
+        };
+        match result {
             Ok(_) => {
                 self.form = None;
                 if self.refresh(cx) {
