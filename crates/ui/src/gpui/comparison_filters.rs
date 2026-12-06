@@ -148,6 +148,7 @@ mod tests {
     use finance_core::{ComparisonRow, ComparisonTotal};
     use gpui_kit::component::table::ColumnSort;
     use rust_decimal::Decimal;
+    use std::collections::HashMap;
 
     fn filters(from: &str, to: &str, b_from: &str, b_to: &str) -> ComparisonFilters {
         let parse = |value: &str| {
@@ -305,13 +306,52 @@ mod tests {
             },
         };
 
-        let rows = comparison_period_rows(&report, Currency::Rub);
+        let labels = HashMap::from([(7, "Продукты > Сыр".to_owned())]);
+        let rows = comparison_period_rows(&report, Currency::Rub, &labels);
 
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].cells[0], "Продукты");
+        assert_eq!(rows[0].cells[0], "Продукты > Сыр");
+        assert!(matches!(
+            &rows[0].values[0],
+            SortValue::Text(label) if label == "Продукты > Сыр"
+        ));
         assert_eq!(rows[0].cells[1], "120.00");
         assert!(!rows[0].is_total);
         assert!(rows[1].is_total);
         assert_eq!(rows[1].cells[0], "Итого");
+    }
+
+    #[test]
+    fn unmapped_comparison_category_keeps_historical_name() {
+        let report = PeriodComparisonReport {
+            rows: vec![ComparisonRow {
+                category_id: 99,
+                category_name: "Удалённая категория".to_owned(),
+                amount_a: Decimal::from(10),
+                amount_b: Decimal::from(5),
+                count_a: 1,
+                count_b: 1,
+                delta: Decimal::from(5),
+                delta_percent: Some(Decimal::from(100)),
+                share_a_percent: Decimal::from(100),
+                share_b_percent: Decimal::from(100),
+            }],
+            total: ComparisonTotal {
+                amount_a: Decimal::from(10),
+                amount_b: Decimal::from(5),
+                count_a: 1,
+                count_b: 1,
+                delta: Decimal::from(5),
+                delta_percent: Some(Decimal::from(100)),
+            },
+        };
+
+        let rows = comparison_period_rows(&report, Currency::Rub, &HashMap::new());
+
+        assert_eq!(rows[0].cells[0], "Удалённая категория");
+        assert!(matches!(
+            &rows[0].values[0],
+            SortValue::Text(label) if label == "Удалённая категория"
+        ));
     }
 }

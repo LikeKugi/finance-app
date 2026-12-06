@@ -4,14 +4,15 @@
 //! read-only соединение; устаревшие результаты отбрасываются generations-
 //! счётчиком. Все деньги и проценты считаются в `finance-core` точным `Decimal`.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use chrono::{Days, Local, Months, NaiveDate};
 use finance_core::{
-    bucket_transactions, compare_periods, dynamics_rows, forecast_monthly, Category,
-    ComparisonError, ComparisonGranularity, Currency, DynamicsRow, ForecastRow,
-    PeriodComparisonReport, TransactionKind,
+    bucket_transactions, compare_periods, dynamics_rows, forecast_monthly, ComparisonError,
+    ComparisonGranularity, Currency, DynamicsRow, ForecastRow, PeriodComparisonReport,
+    TransactionKind,
 };
 use finance_db::Database;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -465,7 +466,7 @@ pub(crate) struct ComparisonPage {
 }
 
 struct ComparisonCategoryPicker {
-    categories: Vec<Category>,
+    labels_by_id: HashMap<i64, String>,
     ids: Vec<i64>,
     labels: Vec<String>,
     selected: Option<i64>,
@@ -779,7 +780,7 @@ impl ComparisonPage {
             b_from,
             b_to,
             category: ComparisonCategoryPicker {
-                categories: Vec::new(),
+                labels_by_id: HashMap::new(),
                 ids: Vec::new(),
                 labels: vec![NONE_LABEL.to_owned()],
                 selected: None,
@@ -816,6 +817,7 @@ impl ComparisonPage {
         match finance_db::list_categories(&self.database, self.kind_value, true) {
             Ok(categories) => {
                 let tree = category_tree_labels(&categories);
+                self.category.labels_by_id = tree.iter().cloned().collect();
                 self.category.ids = tree.iter().map(|(id, _)| *id).collect();
                 self.category.labels = std::iter::once(NONE_LABEL.to_owned())
                     .chain(tree.into_iter().map(|(_, label)| label))
@@ -832,7 +834,6 @@ impl ComparisonPage {
                     .selected
                     .and_then(|id| self.category.ids.iter().position(|item| *item == id))
                     .map_or(0, |position| position + 1);
-                self.category.categories = categories;
                 let items: Vec<_> = self
                     .category
                     .labels
@@ -1271,7 +1272,7 @@ impl ComparisonPage {
         let period_rows = result
             .period
             .as_ref()
-            .map(|report| comparison_period_rows(report, currency))
+            .map(|report| comparison_period_rows(report, currency, &self.category.labels_by_id))
             .unwrap_or_default();
         let dynamics_rows = comparison_dynamics_rows(&result.dynamics, currency);
         let forecast_rows = result
@@ -1279,24 +1280,21 @@ impl ComparisonPage {
             .as_ref()
             .map(|rows| comparison_forecast_rows(rows, currency))
             .unwrap_or_default();
-        self.period_table
-            .update(cx, |table, cx| {
-                table.delegate_mut().set_rows(period_rows);
-                table.refresh(cx);
-                cx.notify();
-            });
-        self.dynamics_table
-            .update(cx, |table, cx| {
-                table.delegate_mut().set_rows(dynamics_rows);
-                table.refresh(cx);
-                cx.notify();
-            });
-        self.forecast_table
-            .update(cx, |table, cx| {
-                table.delegate_mut().set_rows(forecast_rows);
-                table.refresh(cx);
-                cx.notify();
-            });
+        self.period_table.update(cx, |table, cx| {
+            table.delegate_mut().set_rows(period_rows);
+            table.refresh(cx);
+            cx.notify();
+        });
+        self.dynamics_table.update(cx, |table, cx| {
+            table.delegate_mut().set_rows(dynamics_rows);
+            table.refresh(cx);
+            cx.notify();
+        });
+        self.forecast_table.update(cx, |table, cx| {
+            table.delegate_mut().set_rows(forecast_rows);
+            table.refresh(cx);
+            cx.notify();
+        });
     }
 
     fn save_widths(
@@ -1572,20 +1570,20 @@ fn render_value(amount: &Decimal) -> f64 {
 pub(crate) fn comparison_period_rows(
     report: &PeriodComparisonReport,
     currency: Currency,
+    category_labels: &HashMap<i64, String>,
 ) -> Vec<ComparisonTableRow> {
     let mut rows: Vec<_> = report
         .rows
         .iter()
         .map(|row| {
+            let label = category_labels
+                .get(&row.category_id)
+                .cloned()
+                .unwrap_or_else(|| row.category_name.clone());
             ComparisonTableRow::new(
-                format!(
-                    "{}-{}-{}",
-                    currency.code(),
-                    row.category_id,
-                    row.category_name
-                ),
+                format!("{}-{}-{}", currency.code(), row.category_id, label),
                 vec![
-                    row.category_name.clone(),
+                    label.clone(),
                     format_currency(&row.amount_a, 2),
                     format_currency(&row.amount_b, 2),
                     format_signed_amount(row.delta, currency),
@@ -1594,7 +1592,7 @@ pub(crate) fn comparison_period_rows(
                     format_percent(Some(row.share_b_percent)),
                 ],
                 vec![
-                    SortValue::Text(row.category_name.clone()),
+                    SortValue::Text(label),
                     SortValue::Amount(row.amount_a),
                     SortValue::Amount(row.amount_b),
                     SortValue::Amount(row.delta),
