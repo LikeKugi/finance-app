@@ -1232,7 +1232,7 @@ impl TableDelegate for CategoriesTable {
             0 => directory_column("name", "Название", 480.0, false),
             1 => directory_column(
                 "regular",
-                "Регулярная",
+                "Обязательная",
                 CATEGORY_REGULAR_COLUMN_WIDTH,
                 false,
             ),
@@ -2088,7 +2088,7 @@ mod tests {
     fn regular_column_is_selectable_and_fits_the_table() {
         let column = directory_column(
             "regular",
-            "Регулярная",
+            "Обязательная",
             CATEGORY_REGULAR_COLUMN_WIDTH,
             false,
         );
