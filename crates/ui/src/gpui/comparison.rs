@@ -25,7 +25,7 @@ use gpui_kit::component::table::{
     Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState,
 };
 use gpui_kit::component::tooltip::Tooltip as ComponentTooltip;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, IndexPath, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rust_decimal::prelude::ToPrimitive;
@@ -1362,7 +1362,7 @@ impl ComparisonPage {
 
     fn render_period_chart(&self, report: &PeriodComparisonReport, cx: &mut Context<Self>) -> Div {
         let currency = self.currency_value;
-        let colors = [cx.theme().info, cx.theme().warning];
+        let colors = [comparison_primary_color(cx.theme()), cx.theme().warning];
         let mut data = Vec::new();
         for row in &report.rows {
             for (series, amount) in [(0usize, row.amount_a), (1usize, row.amount_b)] {
@@ -1475,7 +1475,7 @@ impl ComparisonPage {
                 body = body.child(Self::render_line_chart(
                     "comparison-dynamics-line",
                     data,
-                    cx.theme().info,
+                    comparison_primary_color(cx.theme()),
                 ));
                 body = body.child(Self::table_frame(
                     "comparison-dynamics-scroll",
@@ -1530,7 +1530,7 @@ impl ComparisonPage {
                 body = body.child(Self::render_line_chart(
                     "comparison-forecast-fact",
                     fact,
-                    cx.theme().info,
+                    comparison_primary_color(cx.theme()),
                 ));
                 body = body.child(Self::render_line_chart(
                     "comparison-forecast-estimate",
@@ -1565,6 +1565,16 @@ struct LineDatum {
 fn render_value(amount: &Decimal) -> f64 {
     // Граница отрисовки: точные деньги остаются Decimal во всех расчётах.
     amount.to_f64().unwrap_or(0.0)
+}
+
+/// Основной цвет графиков «Сравнения». В светлой теме бледно-голубой `info`
+/// заменяется на тёмно-голубой `chart.3`; в тёмной теме цвет не меняется.
+fn comparison_primary_color(theme: &Theme) -> Hsla {
+    if theme.is_dark() {
+        theme.info
+    } else {
+        theme.chart_3
+    }
 }
 
 pub(crate) fn comparison_period_rows(
@@ -1723,5 +1733,33 @@ impl Render for ComparisonPage {
             "Сравнение использует конечные периоды и выбранную валюту; RUB и USD не конвертируются. Оценка прогноза не является фактом.",
             muted,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::comparison_primary_color;
+    use gpui_kit::component::{Theme, ThemeMode};
+    use gpui_kit::rgb;
+
+    #[test]
+    fn comparison_primary_color_is_dark_blue_in_light_theme() {
+        let mut theme = Theme::default();
+        theme.mode = ThemeMode::Light;
+        theme.info = rgb(0xdff1f7).into();
+        theme.chart_3 = rgb(0x285a9e).into();
+
+        assert_eq!(comparison_primary_color(&theme), theme.chart_3);
+        assert_ne!(comparison_primary_color(&theme), theme.info);
+    }
+
+    #[test]
+    fn comparison_primary_color_stays_info_in_dark_theme() {
+        let mut theme = Theme::default();
+        theme.mode = ThemeMode::Dark;
+        theme.info = rgb(0x31bde4).into();
+        theme.chart_3 = rgb(0x8ab2f1).into();
+
+        assert_eq!(comparison_primary_color(&theme), theme.info);
     }
 }
