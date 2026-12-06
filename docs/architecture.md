@@ -14,7 +14,7 @@ The Cargo workspace currently contains five crates:
 | `finance-ui` (`crates/ui`) | Native `gpui-kit` application and Russian-language screens. The window shell and tabs are in `src/gpui/shell.rs`; each tab is a separate page in `src/gpui/`, and framework-independent helpers are in `src/gpui/support.rs`. |
 | `finance-mcp` (`crates/mcp`) | Optional local MCP HTTP server, access keys, and typed adapters to application operations. |
 
-There is no `finance-export` crate in the current workspace. CSV, XLSX, and SQL export functionality is not implemented.
+The `finance-export` crate implements CSV and XLSX export of the filtered page data for the six data pages (expenses, income, transfers, savings, payment cards, analysis). SQL dump export is not implemented.
 
 The current dependency direction is:
 
@@ -73,7 +73,7 @@ An ignored release-mode database test (`analysis_slice_report_filters_100k_rows_
 
 - Actual bank-calculated interest accrual, yield projections, and automatic verification of card-spend thresholds are deferred. The payout dialog only offers an editable user-selected default from the current balance and selected rate; savings lack balance history and bank-specific accrual rules, and the higher-rate checkbox is not proof that a threshold was met.
 - Analysis forecasts and currency conversion in reports are not implemented. RUB and USD are not combined into one amount. Regular expenses use the explicit category flag and do not imply a schedule, forecast, or verified card-spend condition.
-- CSV, XLSX, and SQL dump export are not implemented; the settings screen currently imports and exports only complete SQLite `.db` backups.
+- CSV and XLSX export are implemented per data page with the page's current filters (`finance-export` crate); SQL dump export is not implemented, and the settings screen still imports and exports only complete SQLite `.db` backups.
 - The database can store additional currencies and their rates, but transactions and transaction screens remain limited to RUB/USD.
 - The current source provides a primary-currency selector in the directories screen. `README.md` still says that this selector is not surfaced in the UI; that statement is stale relative to `crates/ui/src/directories_page.rs`.
 - Buttons, selects, tooltips, and table action columns cannot be selected with the mouse. A comment cell copies its visible preview; the full comment remains selectable after opening its dialog.

@@ -8,7 +8,8 @@ use std::rc::Rc;
 use chrono::{Local, NaiveDate};
 use finance_core::{
     summarize_analysis, summarize_transaction_balance, AnalysisSummary, Category, Currency,
-    TransactionAmount, TransactionBalance, TransactionBalanceError, TransactionKind,
+    PaymentDocumentFilter, TransactionAmount, TransactionBalance, TransactionBalanceError,
+    TransactionKind,
 };
 use finance_db::Database;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -24,8 +25,11 @@ use gpui_kit::prelude::StatefulInteractiveElement;
 use gpui_kit::*;
 
 use super::analysis_details::DetailedAnalysisPage;
+use super::export::{spawn_export, ExportFormState, ExportHost};
 use super::helpers::{format_currency, DATE_FORMAT};
 use super::selectable::{selectable_message, selectable_text};
+use super::support::collect_category_descendants;
+use finance_export::{ExportError, ExportFormat, Table};
 
 const NONE_LABEL: &str = "Все";
 const DASHBOARD_CATEGORY_LIMIT: usize = 5;
@@ -222,6 +226,7 @@ pub(crate) struct AnalysisPage {
     expense: CategoryPicker,
     tracker: RequestTracker,
     message: Option<String>,
+    export_form: Option<ExportFormState>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -338,6 +343,7 @@ impl AnalysisPage {
             expense: picker(expense_select),
             tracker: RequestTracker::default(),
             message: None,
+            export_form: None,
             _subscriptions: subscriptions,
         };
         page.reload(window, cx);
@@ -947,6 +953,94 @@ impl AnalysisPage {
     }
 }
 
+impl ExportHost for AnalysisPage {
+    fn export_form(&mut self) -> &mut Option<ExportFormState> {
+        &mut self.export_form
+    }
+
+    fn export_adjacent_label(&self) -> Option<&'static str> {
+        Some("Экспорт доходов и расходов за тот же период на соседние листы этого же файла")
+    }
+
+    fn run_export(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.export_form.take() else {
+            return;
+        };
+        let format = if form.format_xlsx {
+            ExportFormat::Xlsx
+        } else {
+            ExportFormat::Csv
+        };
+        let Some(summary) = self.tracker.current_report().cloned() else {
+            self.message = Some(
+                "Нет данных для экспорта: дождитесь загрузки отчёта «Общая аналитика».".to_owned(),
+            );
+            cx.notify();
+            return;
+        };
+        let mut tables: Vec<Table> = vec![finance_export::analysis_table(&summary)];
+        if form.format_xlsx && form.adjacent {
+            let from = selected_date(self.from.read(cx));
+            let to = selected_date(self.to.read(cx));
+            let income_categories = self
+                .income
+                .selected
+                .map(|id| collect_category_descendants(&self.income.categories, id));
+            let expense_categories = self
+                .expense
+                .selected
+                .map(|id| collect_category_descendants(&self.expense.categories, id));
+            for (kind, category_ids) in [
+                (TransactionKind::Income, income_categories),
+                (TransactionKind::Expense, expense_categories),
+            ] {
+                match finance_db::list_transactions_filtered(
+                    &self.database,
+                    kind,
+                    from,
+                    to,
+                    category_ids,
+                    None,
+                    "",
+                    None,
+                    PaymentDocumentFilter::All,
+                ) {
+                    Ok(rows) => tables.push(finance_export::transactions_table(
+                        kind.title(),
+                        kind,
+                        &rows,
+                    )),
+                    Err(error) => {
+                        self.message = Some(error.to_string());
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+        }
+        spawn_export(cx, "анализ", format, tables);
+    }
+
+    fn finish_export(&mut self, result: Result<PathBuf, ExportError>, cx: &mut Context<Self>) {
+        self.message = Some(match result {
+            Ok(path) => format!(
+                "Файл экспорта сохранён: {}",
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("export")
+            ),
+            Err(error) => error.to_string(),
+        });
+        cx.notify();
+    }
+}
+
+impl AnalysisPage {
+    fn open_export_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        super::export::open_export_dialog(self, window, cx);
+    }
+}
+
 impl Render for AnalysisPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let danger = cx.theme().danger;
@@ -965,12 +1059,27 @@ impl Render for AnalysisPage {
                     .child("Анализ"),
             )
             .child(
-                Button::new("refresh-analysis")
-                    .secondary()
-                    .large()
-                    .label("Обновить")
-                    .icon(IconName::Replace)
-                    .on_click(cx.listener(|page, _, window, cx| page.reload(window, cx))),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("export-analysis")
+                            .secondary()
+                            .large()
+                            .label("Экспорт")
+                            .on_click(cx.listener(|page, _, window, cx| {
+                                page.open_export_dialog(window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("refresh-analysis")
+                            .secondary()
+                            .large()
+                            .label("Обновить")
+                            .icon(IconName::Replace)
+                            .on_click(cx.listener(|page, _, window, cx| page.reload(window, cx))),
+                    ),
             );
         root = root.child(header);
         let selected = AnalysisSection::ALL

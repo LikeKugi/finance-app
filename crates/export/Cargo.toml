@@ -1,0 +1,19 @@
+[package]
+name = "finance-export"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+chrono.workspace = true
+csv = "1.4"
+finance-core = { path = "../core" }
+rust_xlsxwriter = "0.101"
+rust_decimal.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+zip = "2"
+
+[lints]
+workspace = true

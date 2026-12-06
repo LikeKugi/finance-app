@@ -2,6 +2,7 @@
 members = [
     "crates/core",
     "crates/db",
+    "crates/export",
     "crates/ui",
     "crates/app",
     "crates/mcp",

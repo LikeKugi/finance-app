@@ -31,6 +31,7 @@ use gpui_kit::prelude::StatefulInteractiveElement;
 use gpui_kit::*;
 use rust_decimal::Decimal;
 
+use super::export::{spawn_export, ExportFormState, ExportHost};
 use super::helpers::{card_label, expense_place_label, format_currency, format_date, DATE_FORMAT};
 use super::selectable::{
     selectable_message, selectable_right_aligned_table_cell, selectable_table_cell, selectable_text,
@@ -40,6 +41,8 @@ use super::support::{
     DIVISION_ROUNDING_WARNING,
 };
 use super::support::{date_period_range, DatePeriod, DatePeriodRange};
+use finance_export::{ExportError, ExportFormat, Table};
+use std::path::PathBuf;
 
 const NONE_LABEL: &str = "Все";
 const NO_CARD_LABEL: &str = "Не по карте";
@@ -403,6 +406,7 @@ pub(crate) struct TransactionsPage {
     period_select: Choice,
     form: Option<Form>,
     confirm_discard: bool,
+    export_form: Option<ExportFormState>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -629,6 +633,7 @@ impl TransactionsPage {
             period_select,
             form: None,
             confirm_discard: false,
+            export_form: None,
             _subscriptions: subscriptions,
         };
         page.reload_categories(window, cx);
@@ -2488,6 +2493,95 @@ pub(crate) fn period_label(from: Option<NaiveDate>, to: Option<NaiveDate>) -> St
     }
 }
 
+impl ExportHost for TransactionsPage {
+    fn export_form(&mut self) -> &mut Option<ExportFormState> {
+        &mut self.export_form
+    }
+
+    fn export_adjacent_label(&self) -> Option<&'static str> {
+        Some(match self.kind {
+            TransactionKind::Income => {
+                "Экспорт расходов за тот же период на соседний лист этого же файла"
+            }
+            TransactionKind::Expense => {
+                "Экспорт доходов за тот же период на соседний лист этого же файла"
+            }
+        })
+    }
+
+    fn run_export(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.export_form.take() else {
+            return;
+        };
+        let format = if form.format_xlsx {
+            ExportFormat::Xlsx
+        } else {
+            ExportFormat::Csv
+        };
+        let mut tables: Vec<Table> = vec![finance_export::transactions_table(
+            self.kind.title(),
+            self.kind,
+            &self.transactions,
+        )];
+        if form.format_xlsx && form.adjacent {
+            let opposite = match self.kind {
+                TransactionKind::Income => TransactionKind::Expense,
+                TransactionKind::Expense => TransactionKind::Income,
+            };
+            let from = selected_date(self.from.read(cx));
+            let to = selected_date(self.to.read(cx));
+            match finance_db::list_transactions_filtered(
+                &self.database,
+                opposite,
+                from,
+                to,
+                None,
+                None,
+                "",
+                None,
+                PaymentDocumentFilter::All,
+            ) {
+                Ok(rows) => tables.push(finance_export::transactions_table(
+                    opposite.title(),
+                    opposite,
+                    &rows,
+                )),
+                Err(error) => {
+                    self.error(error.to_string(), cx);
+                    return;
+                }
+            }
+        }
+        let page_name = match self.kind {
+            TransactionKind::Income => "доходы",
+            TransactionKind::Expense => "расходы",
+        };
+        spawn_export(cx, page_name, format, tables);
+    }
+
+    fn finish_export(&mut self, result: Result<PathBuf, ExportError>, cx: &mut Context<Self>) {
+        self.message = Some(match result {
+            Ok(path) => (
+                format!(
+                    "Файл экспорта сохранён: {}",
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("export")
+                ),
+                false,
+            ),
+            Err(error) => (error.to_string(), true),
+        });
+        cx.notify();
+    }
+}
+
+impl TransactionsPage {
+    fn open_export_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        super::export::open_export_dialog(self, window, cx);
+    }
+}
+
 impl Render for TransactionsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let has_active_category = self.categories.iter().any(|category| category.is_active);
@@ -2513,6 +2607,15 @@ impl Render for TransactionsPage {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .child(
+                        Button::new("export-transactions")
+                            .secondary()
+                            .large()
+                            .label("Экспорт")
+                            .on_click(cx.listener(|page, _, window, cx| {
+                                page.open_export_dialog(window, cx)
+                            })),
+                    )
                     .child(
                         Button::new("new-transaction")
                             .primary()

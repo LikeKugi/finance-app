@@ -19,7 +19,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rfd::FileDialog;
+use rfd::AsyncFileDialog;
 
 use super::selectable::{selectable_message, selectable_text};
 use super::update::{UpdateAvailabilityPreference, SETTINGS_KEY};
@@ -471,53 +471,69 @@ impl SettingsPage {
     }
 
     fn start_export(&mut self, cx: &mut Context<Self>) {
-        let Some(destination) = FileDialog::new()
-            .set_title("Экспорт данных FinanceApp")
-            .set_file_name("financeapp-backup.db")
-            .add_filter("База данных SQLite", &["db"])
-            .save_file()
-        else {
-            return;
-        };
         let database_path = self.database_path.clone();
-        self.begin(
-            "Создаётся снимок базы данных…",
-            cx,
-            move || {
-                finance_db::export_database_backup_from_path(&database_path, &destination)
-                    .map(|()| OperationOutcome::BackupExported(destination))
-                    .map_err(|error| error.to_string())
-            },
-        );
+        cx.spawn(async move |this, cx| {
+            let Some(destination) = AsyncFileDialog::new()
+                .set_title("Экспорт данных FinanceApp")
+                .set_file_name("financeapp-backup.db")
+                .add_filter("База данных SQLite", &["db"])
+                .save_file()
+                .await
+                .map(|file| file.path().to_path_buf())
+            else {
+                return;
+            };
+            let _ = this.update(cx, |page, cx| {
+                page.begin(
+                    "Создаётся снимок базы данных…",
+                    cx,
+                    move || {
+                        finance_db::export_database_backup_from_path(&database_path, &destination)
+                            .map(|()| OperationOutcome::BackupExported(destination))
+                            .map_err(|error| error.to_string())
+                    },
+                );
+            });
+        })
+        .detach();
     }
 
     fn choose_import_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(source) = FileDialog::new()
-            .set_title("Выберите резервную копию FinanceApp")
-            .add_filter("База данных SQLite", &["db", "sqlite"])
-            .pick_file()
-        else {
-            return;
-        };
-        let description = format!(
-            "Импорт заменит все текущие данные резервной копией «{}». Перед заменой будет создана резервная копия текущей базы. Приложение закроется и запустится с импортированными данными.",
-            file_name(&source)
-        );
-        let this = cx.entity();
-        window.open_alert_dialog(cx, move |alert: AlertDialog, _, _| {
-            let this = this.clone();
-            let source = source.clone();
-            alert
-                .title("Подтверждение импорта")
-                .description(description.clone())
-                .ok_text("Импортировать и перезапустить")
-                .cancel_text("Отмена")
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    this.update(cx, |page, cx| page.start_import(source.clone(), cx));
-                    true
-                })
-        });
+        let handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let Some(source) = AsyncFileDialog::new()
+                .set_title("Выберите резервную копию FinanceApp")
+                .add_filter("База данных SQLite", &["db", "sqlite"])
+                .pick_file()
+                .await
+                .map(|file| file.path().to_path_buf())
+            else {
+                return;
+            };
+            let description = format!(
+                "Импорт заменит все текущие данные резервной копией «{}». Перед заменой будет создана резервная копия текущей базы. Приложение закроется и запустится с импортированными данными.",
+                file_name(&source)
+            );
+            let _ = cx.update_window(handle, |_, window, cx| {
+                let this = this.clone();
+                let source = source.clone();
+                window.open_alert_dialog(cx, move |alert: AlertDialog, _, _| {
+                    let this = this.clone();
+                    let source = source.clone();
+                    alert
+                        .title("Подтверждение импорта")
+                        .description(description.clone())
+                        .ok_text("Импортировать и перезапустить")
+                        .cancel_text("Отмена")
+                        .show_cancel(true)
+                        .on_ok(move |_, _, cx| {
+                            let _ = this.update(cx, |page, cx| page.start_import(source.clone(), cx));
+                            true
+                        })
+                });
+            });
+        })
+        .detach();
     }
 
     fn start_import(&mut self, source: PathBuf, cx: &mut Context<Self>) {

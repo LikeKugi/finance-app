@@ -29,11 +29,14 @@ use gpui_kit::prelude::StatefulInteractiveElement;
 use gpui_kit::*;
 use rust_decimal::Decimal;
 
+use super::export::{spawn_export, ExportFormState, ExportHost};
 use super::helpers::DATE_FORMAT;
 use super::helpers::{format_currency, format_date};
 use super::selectable::{
     selectable_message, selectable_right_aligned_table_cell, selectable_table_cell, selectable_text,
 };
+use finance_export::{ExportError, ExportFormat, Table};
+use std::path::PathBuf;
 
 const ALL_LABEL: &str = "Все";
 const EXTERNAL_LABEL: &str = "Внешние средства";
@@ -431,6 +434,7 @@ pub(crate) struct TransfersPage {
     destination_filter_options: Vec<Option<TransferEndpoint>>,
     form: Option<Form>,
     confirm_discard: bool,
+    export_form: Option<ExportFormState>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -602,6 +606,7 @@ impl TransfersPage {
             destination_filter_options: Vec::new(),
             form: None,
             confirm_discard: false,
+            export_form: None,
             _subscriptions: subscriptions,
         };
         page.reload(window, cx);
@@ -1948,6 +1953,55 @@ impl TableDelegate for TransfersTable {
     }
 }
 
+impl ExportHost for TransfersPage {
+    fn export_form(&mut self) -> &mut Option<ExportFormState> {
+        &mut self.export_form
+    }
+
+    fn export_adjacent_label(&self) -> Option<&'static str> {
+        None
+    }
+
+    fn run_export(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.export_form.take() else {
+            return;
+        };
+        let format = if form.format_xlsx {
+            ExportFormat::Xlsx
+        } else {
+            ExportFormat::Csv
+        };
+        let tables: Vec<Table> = vec![finance_export::transfers_table(
+            &self.entries,
+            &self.cards,
+            &self.savings,
+        )];
+        spawn_export(cx, "переводы", format, tables);
+    }
+
+    fn finish_export(&mut self, result: Result<PathBuf, ExportError>, cx: &mut Context<Self>) {
+        self.message = Some(match result {
+            Ok(path) => (
+                format!(
+                    "Файл экспорта сохранён: {}",
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("export")
+                ),
+                false,
+            ),
+            Err(error) => (error.to_string(), true),
+        });
+        cx.notify();
+    }
+}
+
+impl TransfersPage {
+    fn open_export_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        super::export::open_export_dialog(self, window, cx);
+    }
+}
+
 impl Render for TransfersPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let danger = cx.theme().danger;
@@ -1973,6 +2027,15 @@ impl Render for TransfersPage {
                         .flex()
                         .items_center()
                         .gap_2()
+                        .child(
+                            Button::new("export-transfers")
+                                .secondary()
+                                .large()
+                                .label("Экспорт")
+                                .on_click(cx.listener(|page, _, window, cx| {
+                                    page.open_export_dialog(window, cx)
+                                })),
+                        )
                         .child(
                             Button::new("new-transfer")
                                 .primary()

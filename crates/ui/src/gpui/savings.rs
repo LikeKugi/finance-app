@@ -32,11 +32,14 @@ use gpui_kit::prelude::StatefulInteractiveElement;
 use gpui_kit::*;
 use rust_decimal::Decimal;
 
+use super::export::{spawn_export, ExportFormState, ExportHost};
 use super::helpers::{card_label, format_currency, format_date, DATE_FORMAT};
 use super::selectable::{
     selectable_message, selectable_right_aligned_table_cell, selectable_table_cell, selectable_text,
 };
 use super::support::{category_tree_labels, eligible_cards};
+use finance_export::{ExportError, ExportFormat, Table};
+use std::path::PathBuf;
 
 const ALL_LABEL: &str = "Все";
 const ALL_BANKS_LABEL: &str = "Все банки";
@@ -574,6 +577,7 @@ pub(crate) struct SavingsPage {
     form: Option<Form>,
     interest_form: Option<InterestAccrualForm>,
     confirm_discard: bool,
+    export_form: Option<ExportFormState>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -723,6 +727,7 @@ impl SavingsPage {
             form: None,
             interest_form: None,
             confirm_discard: false,
+            export_form: None,
             _subscriptions: subscriptions,
         };
         page.reload_banks(window, cx);
@@ -2587,6 +2592,51 @@ impl TableDelegate for SavingsTable {
     }
 }
 
+impl ExportHost for SavingsPage {
+    fn export_form(&mut self) -> &mut Option<ExportFormState> {
+        &mut self.export_form
+    }
+
+    fn export_adjacent_label(&self) -> Option<&'static str> {
+        None
+    }
+
+    fn run_export(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.export_form.take() else {
+            return;
+        };
+        let format = if form.format_xlsx {
+            ExportFormat::Xlsx
+        } else {
+            ExportFormat::Csv
+        };
+        let tables: Vec<Table> = vec![finance_export::savings_table(&self.entries)];
+        spawn_export(cx, "накопления", format, tables);
+    }
+
+    fn finish_export(&mut self, result: Result<PathBuf, ExportError>, cx: &mut Context<Self>) {
+        self.message = Some(match result {
+            Ok(path) => (
+                format!(
+                    "Файл экспорта сохранён: {}",
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("export")
+                ),
+                false,
+            ),
+            Err(error) => (error.to_string(), true),
+        });
+        cx.notify();
+    }
+}
+
+impl SavingsPage {
+    fn open_export_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        super::export::open_export_dialog(self, window, cx);
+    }
+}
+
 impl Render for SavingsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let danger = cx.theme().danger;
@@ -2611,6 +2661,15 @@ impl Render for SavingsPage {
                         .flex()
                         .items_center()
                         .gap_2()
+                        .child(
+                            Button::new("export-savings")
+                                .secondary()
+                                .large()
+                                .label("Экспорт")
+                                .on_click(cx.listener(|page, _, window, cx| {
+                                    page.open_export_dialog(window, cx)
+                                })),
+                        )
                         .child(
                             Button::new("new-savings")
                                 .primary()
