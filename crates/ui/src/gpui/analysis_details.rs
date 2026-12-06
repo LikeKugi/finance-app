@@ -272,7 +272,7 @@ fn summary_lines(kind: TransactionKind, report: &AnalysisSliceReport) -> Vec<Str
     if kind == TransactionKind::Expense {
         lines.extend(report.regular_totals.iter().map(|total| {
             format!(
-                "{TOTAL_LABEL} по регулярным {}: {} {}; операций: {}",
+                "{TOTAL_LABEL} обязательных {}: {} {}; операций: {}",
                 total.currency.code(),
                 format_currency(&total.amount, 2),
                 total.currency.code(),
@@ -1940,7 +1940,7 @@ mod tests {
             [
                 "Итого RUB: 1 234.50 RUB; операций: 2",
                 "Итого USD: 5.00 USD; операций: 1",
-                "Итого по регулярным RUB: 99.00 RUB; операций: 1",
+                "Итого обязательных RUB: 99.00 RUB; операций: 1",
             ]
         );
     }
