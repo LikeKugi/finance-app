@@ -1,5 +1,13 @@
 use std::str::FromStr;
 
+mod analysis_comparison;
+
+pub use analysis_comparison::{
+    bucket_transactions, compare_periods, dynamics_rows, forecast_monthly, ComparisonBucket,
+    ComparisonError, ComparisonGranularity, ComparisonRow, ComparisonTotal,
+    DatedAnalysisTransaction, DynamicsRow, ForecastRow, PeriodComparisonReport,
+};
+
 use chrono::NaiveDate;
 use rust_decimal::{Decimal, RoundingStrategy};
 

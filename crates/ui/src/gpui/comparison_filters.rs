@@ -1,0 +1,266 @@
+//! Чистые фильтры, состояние запросов и тесты вкладки «Сравнение».
+
+use chrono::NaiveDate;
+use finance_core::{
+    ComparisonGranularity, Currency, DynamicsRow, ForecastRow, PeriodComparisonReport,
+    TransactionKind,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ComparisonMode {
+    Periods,
+    Dynamics,
+    Forecast,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ComparisonFilters {
+    pub(crate) from: Option<NaiveDate>,
+    pub(crate) to: Option<NaiveDate>,
+    pub(crate) b_from: Option<NaiveDate>,
+    pub(crate) b_to: Option<NaiveDate>,
+    pub(crate) kind: TransactionKind,
+    pub(crate) mode: ComparisonMode,
+    pub(crate) category_id: Option<i64>,
+    pub(crate) currency: Currency,
+    pub(crate) granularity: ComparisonGranularity,
+    pub(crate) horizon: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParsedComparisonFilters {
+    pub(crate) from: NaiveDate,
+    pub(crate) to: NaiveDate,
+    pub(crate) b: Option<(NaiveDate, NaiveDate)>,
+    pub(crate) kind: TransactionKind,
+    pub(crate) mode: ComparisonMode,
+    pub(crate) category_id: Option<i64>,
+    pub(crate) currency: Currency,
+    pub(crate) granularity: ComparisonGranularity,
+    pub(crate) horizon: u32,
+}
+
+pub(crate) fn parse_filters(
+    filters: &ComparisonFilters,
+) -> Result<ParsedComparisonFilters, String> {
+    let (Some(from), Some(to)) = (filters.from, filters.to) else {
+        return Err("Укажите начальную и конечную даты периода A".to_owned());
+    };
+    if from > to {
+        return Err("Начало периода не может быть позже его окончания".to_owned());
+    }
+    let b = match filters.mode {
+        ComparisonMode::Periods => {
+            let (Some(b_from), Some(b_to)) = (filters.b_from, filters.b_to) else {
+                return Err("Укажите начальную и конечную даты периода B".to_owned());
+            };
+            if b_from > b_to {
+                return Err("Начало периода B не может быть позже его окончания".to_owned());
+            }
+            Some((b_from, b_to))
+        }
+        _ => None,
+    };
+    Ok(ParsedComparisonFilters {
+        from,
+        to,
+        b,
+        kind: filters.kind,
+        mode: filters.mode,
+        category_id: filters.category_id,
+        currency: filters.currency,
+        granularity: filters.granularity,
+        horizon: filters.horizon,
+    })
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ComparisonResult {
+    pub(crate) period: Option<PeriodComparisonReport>,
+    pub(crate) dynamics: Vec<DynamicsRow>,
+    pub(crate) forecast: Result<Vec<ForecastRow>, String>,
+    pub(crate) currencies: Vec<Currency>,
+}
+
+#[derive(Default)]
+pub(crate) struct RequestTracker {
+    pub(crate) generation: u64,
+    pub(crate) applied: Option<ComparisonFilters>,
+    pub(crate) loading: bool,
+    pub(crate) result: Option<(ComparisonFilters, ComparisonResult)>,
+    pub(crate) error: Option<(ComparisonFilters, String)>,
+}
+
+impl RequestTracker {
+    pub(crate) fn start(&mut self, filters: ComparisonFilters) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.applied = Some(filters);
+        self.loading = true;
+        self.error = None;
+        self.generation
+    }
+
+    pub(crate) fn accept(
+        &mut self,
+        generation: u64,
+        filters: ComparisonFilters,
+        result: Result<ComparisonResult, String>,
+    ) -> bool {
+        if generation != self.generation || self.applied.as_ref() != Some(&filters) {
+            return false;
+        }
+        self.loading = false;
+        match result {
+            Ok(result) => self.result = Some((filters, result)),
+            Err(error) => self.error = Some((filters, error)),
+        }
+        true
+    }
+
+    pub(crate) fn current_error(&self) -> Option<&str> {
+        let applied = self.applied.as_ref()?;
+        self.error
+            .as_ref()
+            .filter(|(filters, _)| filters == applied)
+            .map(|(_, message)| message.as_str())
+    }
+
+    pub(crate) fn current_result(&self) -> Option<&ComparisonResult> {
+        let applied = self.applied.as_ref()?;
+        if self.current_error().is_some() {
+            return None;
+        }
+        self.result
+            .as_ref()
+            .filter(|(filters, _)| filters == applied)
+            .map(|(_, result)| result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gpui::comparison::{delta_is_favorable, delta_summary, sorted_comparison_rows};
+    use crate::gpui::helpers::DATE_FORMAT;
+    use finance_core::{ComparisonRow, ComparisonTotal};
+    use rust_decimal::Decimal;
+
+    fn filters(from: &str, to: &str, b_from: &str, b_to: &str) -> ComparisonFilters {
+        let parse = |value: &str| {
+            (!value.is_empty()).then(|| NaiveDate::parse_from_str(value, DATE_FORMAT).unwrap())
+        };
+        ComparisonFilters {
+            from: parse(from),
+            to: parse(to),
+            b_from: parse(b_from),
+            b_to: parse(b_to),
+            kind: TransactionKind::Expense,
+            mode: ComparisonMode::Periods,
+            category_id: Some(4),
+            currency: Currency::Rub,
+            granularity: ComparisonGranularity::Month,
+            horizon: 3,
+        }
+    }
+
+    #[test]
+    fn comparison_filter_requires_both_bounded_periods_in_period_mode() {
+        let no_a = parse_filters(&filters("", "01.02.2027", "", ""));
+        assert!(no_a.unwrap_err().contains("периода A"));
+        let no_b = parse_filters(&filters("01.01.2027", "31.01.2027", "", ""));
+        assert!(no_b.unwrap_err().contains("периода B"));
+        let reversed_b = parse_filters(&filters(
+            "01.01.2027",
+            "31.01.2027",
+            "01.12.2026",
+            "30.11.2026",
+        ));
+        assert!(reversed_b.unwrap_err().contains("периода B"));
+    }
+
+    #[test]
+    fn comparison_filter_rejects_reversed_period_a() {
+        let parsed = parse_filters(&filters(
+            "01.02.2027",
+            "31.01.2027",
+            "01.12.2026",
+            "31.12.2026",
+        ));
+        assert!(parsed
+            .unwrap_err()
+            .contains("Начало периода не может быть позже"));
+    }
+
+    #[test]
+    fn comparison_filter_parses_dates_category_and_currency() {
+        let mut raw = filters("01.01.2027", "31.01.2027", "01.12.2026", "31.12.2026");
+        raw.mode = ComparisonMode::Forecast;
+        raw.category_id = Some(7);
+        raw.currency = Currency::Usd;
+        raw.horizon = 6;
+        let parsed = parse_filters(&raw).unwrap();
+
+        assert!(parsed.from == NaiveDate::from_ymd_opt(2027, 1, 1).unwrap());
+        assert!(parsed.to == NaiveDate::from_ymd_opt(2027, 1, 31).unwrap());
+        assert!(parsed.b.is_none());
+        assert!(parsed.category_id == Some(7));
+        assert!(parsed.currency == Currency::Usd);
+        assert!(parsed.horizon == 6);
+    }
+
+    #[test]
+    fn stale_comparison_result_does_not_replace_current() {
+        let mut tracker = RequestTracker::default();
+        let previous = filters("01.01.2027", "31.01.2027", "01.12.2026", "31.12.2026");
+        let previous_generation = tracker.start(previous.clone());
+        let current = filters("01.02.2027", "28.02.2027", "01.01.2027", "31.01.2027");
+        tracker.start(current);
+        let stale = ComparisonResult {
+            period: None,
+            dynamics: Vec::new(),
+            forecast: Ok(Vec::new()),
+            currencies: vec![Currency::Rub],
+        };
+
+        let accepted = tracker.accept(previous_generation, previous, Ok(stale));
+        assert!(!accepted);
+        assert!(tracker.current_result().is_none());
+        assert!(tracker.loading);
+    }
+
+    #[test]
+    fn comparison_delta_direction_depends_on_transaction_kind() {
+        let total = ComparisonTotal {
+            amount_a: Decimal::from(120),
+            amount_b: Decimal::from(100),
+            count_a: 2,
+            count_b: 1,
+            delta: Decimal::from(20),
+            delta_percent: Some(Decimal::from(20)),
+        };
+        assert!(
+            delta_summary(TransactionKind::Income, &total)
+                == "Доходы: 20% к прошлому периоду (Δ 20)"
+        );
+        assert!(!delta_is_favorable(TransactionKind::Expense, total.delta));
+        assert!(delta_is_favorable(TransactionKind::Income, total.delta));
+    }
+
+    #[test]
+    fn sorted_rows_use_typed_decimal_values() {
+        let row = |id, amount| ComparisonRow {
+            category_id: id,
+            category_name: format!("Категория {id}"),
+            amount_a: Decimal::from(amount),
+            amount_b: Decimal::ZERO,
+            count_a: 1,
+            count_b: 0,
+            delta: Decimal::from(amount),
+            delta_percent: None,
+            share_a_percent: Decimal::ONE_HUNDRED,
+            share_b_percent: Decimal::ZERO,
+        };
+        let rows = sorted_comparison_rows(vec![row(1, 5), row(2, 20)], 1, true);
+        assert!(rows[0].category_id == 2);
+    }
+}

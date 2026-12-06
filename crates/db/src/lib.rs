@@ -9,11 +9,11 @@ use finance_core::{
     canonical_amount, rebase_exchange_rate, summarize_analysis_slice, validate_currency_code,
     validate_exchange_rate, AnalysisSlice, AnalysisSliceItem, AnalysisSliceQuery,
     AnalysisSliceReport, AnalysisTransaction, Bank, Category, Currency, CurrencyDefinition,
-    ExpensePlace, FinancialTransaction, InterestDestination, LinkedSavingsAccount, PaymentCardType,
-    PaymentDocument, PaymentDocumentDetails, PaymentDocumentFilter, PaymentSystem,
-    RegularExpenseFilter, SavingsAccount, SavingsDetails, SavingsTerm, TransactionAmount,
-    TransactionKind, TransferDetails, TransferEndpoint, TransferOperationType, TransferRecord,
-    ANALYSIS_UNSPECIFIED_GROUP_ID,
+    DatedAnalysisTransaction, ExpensePlace, FinancialTransaction, InterestDestination,
+    LinkedSavingsAccount, PaymentCardType, PaymentDocument, PaymentDocumentDetails,
+    PaymentDocumentFilter, PaymentSystem, RegularExpenseFilter, SavingsAccount, SavingsDetails,
+    SavingsTerm, TransactionAmount, TransactionKind, TransferDetails, TransferEndpoint,
+    TransferOperationType, TransferRecord, ANALYSIS_UNSPECIFIED_GROUP_ID,
 };
 use rusqlite::backup::Backup;
 use rusqlite::{
@@ -1428,7 +1428,17 @@ pub fn load_analysis_transactions(
     to: Option<NaiveDate>,
     kind_filter: Option<TransactionKind>,
 ) -> Result<Vec<AnalysisTransaction>, DbError> {
-    load_analysis_transactions_with_filters(database_path, from, to, kind_filter, None, None)
+    Ok(load_dated_analysis_transactions_with_filters(
+        database_path,
+        from,
+        to,
+        kind_filter,
+        None,
+        None,
+    )?
+    .into_iter()
+    .map(|entry| entry.transaction)
+    .collect())
 }
 
 /// Reads report transactions filtered independently by income and expense category.
@@ -1439,7 +1449,28 @@ pub fn load_analysis_transactions_by_category(
     income_category_id: Option<i64>,
     expense_category_id: Option<i64>,
 ) -> Result<Vec<AnalysisTransaction>, DbError> {
-    load_analysis_transactions_with_filters(
+    Ok(load_dated_analysis_transactions_by_category(
+        database_path,
+        from,
+        to,
+        income_category_id,
+        expense_category_id,
+    )?
+    .into_iter()
+    .map(|entry| entry.transaction)
+    .collect())
+}
+
+/// Same filters as [`load_analysis_transactions_by_category`], retaining dates
+/// for comparison buckets, dynamics, and monthly forecasts.
+pub fn load_dated_analysis_transactions_by_category(
+    database_path: &Path,
+    from: Option<NaiveDate>,
+    to: Option<NaiveDate>,
+    income_category_id: Option<i64>,
+    expense_category_id: Option<i64>,
+) -> Result<Vec<DatedAnalysisTransaction>, DbError> {
+    load_dated_analysis_transactions_with_filters(
         database_path,
         from,
         to,
@@ -1449,14 +1480,14 @@ pub fn load_analysis_transactions_by_category(
     )
 }
 
-fn load_analysis_transactions_with_filters(
+fn load_dated_analysis_transactions_with_filters(
     database_path: &Path,
     from: Option<NaiveDate>,
     to: Option<NaiveDate>,
     kind_filter: Option<TransactionKind>,
     income_category_id: Option<i64>,
     expense_category_id: Option<i64>,
-) -> Result<Vec<AnalysisTransaction>, DbError> {
+) -> Result<Vec<DatedAnalysisTransaction>, DbError> {
     if matches!((from, to), (Some(from), Some(to)) if from > to) {
         return Err(DbError::InvalidAnalysisDateRange);
     }
@@ -1492,7 +1523,7 @@ fn load_analysis_transactions_with_filters(
                  FROM {categories} child
                  JOIN selected_categories parent ON child.parent_id = parent.id
              )
-             SELECT t.category_id, c.name, t.amount, t.currency, {regular_expression}
+             SELECT t.date, t.category_id, c.name, t.amount, t.currency, {regular_expression}
              FROM {table} t JOIN {categories} c ON c.id = t.category_id
              WHERE (?1 IS NULL OR t.date >= ?1)
                AND (?2 IS NULL OR t.date <= ?2)
@@ -1501,21 +1532,28 @@ fn load_analysis_transactions_with_filters(
         );
         let mut statement = transaction.prepare(&sql)?;
         let rows = statement.query_map(params![from, to, category_id_filter], |row| {
-            let amount_text = row.get::<_, String>(2)?;
-            let amount = Decimal::from_str(&amount_text).map_err(|error| {
-                rusqlite::Error::FromSqlConversionFailure(2, Type::Text, Box::new(error))
+            let date_text = row.get::<_, String>(0)?;
+            let date = NaiveDate::parse_from_str(&date_text, "%Y-%m-%d").map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(0, Type::Text, Box::new(error))
             })?;
-            let currency_text = row.get::<_, String>(3)?;
-            let currency = Currency::from_str(&currency_text).map_err(|error| {
+            let amount_text = row.get::<_, String>(3)?;
+            let amount = Decimal::from_str(&amount_text).map_err(|error| {
                 rusqlite::Error::FromSqlConversionFailure(3, Type::Text, Box::new(error))
             })?;
-            Ok(AnalysisTransaction {
-                kind,
-                category_id: row.get(0)?,
-                category_name: row.get(1)?,
-                amount,
-                currency,
-                is_regular: kind == TransactionKind::Expense && row.get::<_, bool>(4)?,
+            let currency_text = row.get::<_, String>(4)?;
+            let currency = Currency::from_str(&currency_text).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(4, Type::Text, Box::new(error))
+            })?;
+            Ok(DatedAnalysisTransaction {
+                date,
+                transaction: AnalysisTransaction {
+                    kind,
+                    category_id: row.get(1)?,
+                    category_name: row.get(2)?,
+                    amount,
+                    currency,
+                    is_regular: kind == TransactionKind::Expense && row.get::<_, bool>(5)?,
+                },
             })
         })?;
         entries.extend(rows.collect::<Result<Vec<_>, _>>()?);
@@ -3939,9 +3977,9 @@ mod tests {
         list_transactions, list_transactions_filtered, list_transactions_filtered_by_place,
         list_transactions_filtered_by_regular, list_transfers_filtered, load_analysis_slice_report,
         load_analysis_transactions, load_analysis_transactions_by_category,
-        restore_pending_database_import, save_bank, save_category, save_expense_place,
-        save_next_payment, save_payment_document, save_price, save_savings,
-        save_savings_interest_accrual, save_transaction, save_transaction_with_card,
+        load_dated_analysis_transactions_by_category, restore_pending_database_import, save_bank,
+        save_category, save_expense_place, save_next_payment, save_payment_document, save_price,
+        save_savings, save_savings_interest_accrual, save_transaction, save_transaction_with_card,
         save_transaction_with_card_and_rate_effect_and_place, save_transfer, set_app_setting,
         set_currency_exchange_rate, set_primary_currency, stage_database_import, CategorySeed,
         DbError, NextPaymentExpense, SavingsInterestIncome, SavingsInterestIncomeRecipient,
@@ -10426,6 +10464,132 @@ mod tests {
         .unwrap();
         assert!(ordinary_income.rows.is_empty());
     }
+    #[test]
+    fn dated_analysis_transactions_keep_inclusive_dates_and_category_descendants() {
+        let directory = tempfile::tempdir().unwrap();
+        let database_path = directory.path().join("data.db");
+        let connection = initialize(&database_path).unwrap();
+        let root = save_category(
+            &connection,
+            TransactionKind::Expense,
+            None,
+            "Транспорт",
+            None,
+            true,
+            Some(false),
+        )
+        .unwrap();
+        let child = save_category(
+            &connection,
+            TransactionKind::Expense,
+            Some(root),
+            "Такси",
+            None,
+            true,
+            Some(false),
+        )
+        .unwrap();
+        for (day, category_id, amount) in [
+            (1, root, 10),
+            (15, child, 5),
+            (28, child, 7),
+            (29, child, 99),
+        ] {
+            save_transaction(
+                &connection,
+                TransactionKind::Expense,
+                None,
+                NaiveDate::from_ymd_opt(2026, 1, day).unwrap(),
+                category_id,
+                Decimal::from(amount),
+                Currency::Rub,
+                "",
+            )
+            .unwrap();
+        }
+
+        let rows = load_dated_analysis_transactions_by_category(
+            &database_path,
+            Some(NaiveDate::from_ymd_opt(2026, 1, 1).unwrap()),
+            Some(NaiveDate::from_ymd_opt(2026, 1, 28).unwrap()),
+            None,
+            Some(root),
+        )
+        .unwrap();
+
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].date, NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
+        assert_eq!(rows[0].transaction.amount, Decimal::from(10));
+        assert_eq!(rows[2].date, NaiveDate::from_ymd_opt(2026, 1, 28).unwrap());
+        assert_eq!(rows[2].transaction.category_id, child);
+    }
+
+    #[test]
+    #[ignore = "synthetic 100k-row comparison check; run explicitly in release mode"]
+    fn comparison_reads_two_periods_100k_rows_within_one_second() {
+        let directory = tempfile::tempdir().unwrap();
+        let database_path = directory.path().join("data.db");
+        let connection = initialize(&database_path).unwrap();
+        let category_id = save_category(
+            &connection,
+            TransactionKind::Expense,
+            None,
+            "Покупки",
+            None,
+            true,
+            Some(false),
+        )
+        .unwrap();
+        let transaction = connection.unchecked_transaction().unwrap();
+        {
+            let mut statement = transaction
+                .prepare(
+                    "INSERT INTO expenses (date, category_id, amount, currency, comment)
+                     VALUES (?1, ?2, '1.01', 'RUB', '')",
+                )
+                .unwrap();
+            for (month, days) in [("10", 31u32), ("11", 30)] {
+                for day in 1..=days {
+                    let date = format!("2026-{month}-{day:02}");
+                    for _ in 0..1613 {
+                        statement.execute(params![date, category_id]).unwrap();
+                    }
+                }
+            }
+        }
+        transaction.commit().unwrap();
+
+        let started = Instant::now();
+        let a = load_dated_analysis_transactions_by_category(
+            &database_path,
+            Some(NaiveDate::from_ymd_opt(2026, 10, 1).unwrap()),
+            Some(NaiveDate::from_ymd_opt(2026, 10, 31).unwrap()),
+            None,
+            Some(category_id),
+        )
+        .unwrap();
+        let b = load_dated_analysis_transactions_by_category(
+            &database_path,
+            Some(NaiveDate::from_ymd_opt(2026, 11, 1).unwrap()),
+            Some(NaiveDate::from_ymd_opt(2026, 11, 30).unwrap()),
+            None,
+            Some(category_id),
+        )
+        .unwrap();
+        let elapsed = started.elapsed();
+        let report =
+            finance_core::compare_periods(&a, &b, TransactionKind::Expense, Currency::Rub).unwrap();
+        eprintln!("two comparison periods: {elapsed:?}");
+        assert_eq!(a.len() + b.len(), 98_393);
+        assert_eq!(
+            report.total.amount_a,
+            Decimal::from(1613 * 31)
+                .checked_mul(Decimal::new(101, 2))
+                .unwrap()
+        );
+        assert!(elapsed.as_secs_f64() < 1.0, "reads took {elapsed:?}");
+    }
+
     #[test]
     #[ignore = "synthetic 100k-row performance check; run explicitly in release mode"]
     fn analysis_slice_report_filters_100k_rows_within_one_second() {

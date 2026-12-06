@@ -2,6 +2,8 @@
 
 mod analysis;
 mod analysis_details;
+mod comparison;
+mod comparison_filters;
 mod directories;
 mod export;
 mod helpers;

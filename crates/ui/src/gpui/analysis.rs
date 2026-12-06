@@ -25,6 +25,7 @@ use gpui_kit::prelude::StatefulInteractiveElement;
 use gpui_kit::*;
 
 use super::analysis_details::DetailedAnalysisPage;
+use super::comparison::ComparisonPage;
 use super::export::{
     render_export_notice, spawn_export, ExportFormState, ExportHost, ExportNotice,
 };
@@ -78,16 +79,18 @@ enum AnalysisSection {
     General,
     Income,
     Expense,
+    Comparison,
 }
 
 impl AnalysisSection {
-    const ALL: [Self; 3] = [Self::General, Self::Expense, Self::Income];
+    const ALL: [Self; 4] = [Self::General, Self::Expense, Self::Income, Self::Comparison];
 
     const fn title(self) -> &'static str {
         match self {
             Self::General => "Общая аналитика",
             Self::Income => "Аналитика доходов",
             Self::Expense => "Аналитика расходов",
+            Self::Comparison => "Сравнение",
         }
     }
 }
@@ -221,6 +224,7 @@ pub(crate) struct AnalysisPage {
     section: AnalysisSection,
     income_details: Entity<DetailedAnalysisPage>,
     expense_details: Entity<DetailedAnalysisPage>,
+    comparison: Entity<ComparisonPage>,
     from: Entity<DatePickerState>,
     to: Entity<DatePickerState>,
     period_select: Choice,
@@ -333,12 +337,14 @@ impl AnalysisPage {
         let expense_details = cx.new(|cx| {
             DetailedAnalysisPage::new(TransactionKind::Expense, database.clone(), window, cx)
         });
+        let comparison = cx.new(|cx| ComparisonPage::new(database.clone(), window, cx));
         let mut page = Self {
             database,
             database_path,
             section: AnalysisSection::General,
             income_details,
             expense_details,
+            comparison,
             from,
             to,
             period_select,
@@ -398,6 +404,8 @@ impl AnalysisPage {
         self.income_details
             .update(cx, |page, cx| page.reload(window, cx));
         self.expense_details
+            .update(cx, |page, cx| page.reload(window, cx));
+        self.comparison
             .update(cx, |page, cx| page.reload(window, cx));
         self.apply_pending_filters(cx);
     }
@@ -1101,6 +1109,7 @@ impl Render for AnalysisPage {
         match self.section {
             AnalysisSection::Income => root.child(self.income_details.clone()),
             AnalysisSection::Expense => root.child(self.expense_details.clone()),
+            AnalysisSection::Comparison => root.child(self.comparison.clone()),
             AnalysisSection::General => {
                 root = root.child(self.render_filters(cx));
                 if let Some(message) = &self.message {
