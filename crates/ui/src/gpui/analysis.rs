@@ -341,7 +341,7 @@ impl AnalysisPage {
         let mut page = Self {
             database,
             database_path,
-            section: AnalysisSection::General,
+            section: AnalysisSection::Comparison,
             income_details,
             expense_details,
             comparison,

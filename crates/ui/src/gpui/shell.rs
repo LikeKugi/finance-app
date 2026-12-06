@@ -430,7 +430,7 @@ pub fn run(
                 });
                 let update_prompt = cx.new(|_| UpdatePrompt::new());
                 let shell = cx.new(|_| AppShell {
-                    active: PageTab::Home,
+                    active: PageTab::Analysis,
                     quick_form,
                     income,
                     expenses,

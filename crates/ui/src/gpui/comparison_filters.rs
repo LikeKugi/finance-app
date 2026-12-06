@@ -141,11 +141,11 @@ impl RequestTracker {
 mod tests {
     use super::*;
     use crate::gpui::comparison::{
-        delta_is_favorable, delta_summary, sort_comparison_table_rows, ComparisonTableRow,
-        SortValue,
+        comparison_period_rows, delta_is_favorable, delta_summary, sort_comparison_table_rows,
+        ComparisonTableRow, SortValue, TABLE_HEIGHT, TABLE_ROW_HEIGHT, VISIBLE_TABLE_ROWS,
     };
     use crate::gpui::helpers::DATE_FORMAT;
-    use finance_core::ComparisonTotal;
+    use finance_core::{ComparisonRow, ComparisonTotal};
     use gpui_kit::component::table::ColumnSort;
     use rust_decimal::Decimal;
 
@@ -272,5 +272,46 @@ mod tests {
         assert!(rows[0].id == "b");
         assert!(rows[1].id == "a");
         assert!(rows[2].id == "total");
+    }
+
+    #[test]
+    fn comparison_table_viewport_contains_ten_rows_and_a_header() {
+        assert_eq!(VISIBLE_TABLE_ROWS, 10);
+        assert_eq!(TABLE_HEIGHT, TABLE_ROW_HEIGHT * 11.0);
+    }
+
+    #[test]
+    fn period_report_rows_are_materialized_with_total_last() {
+        let report = PeriodComparisonReport {
+            rows: vec![ComparisonRow {
+                category_id: 7,
+                category_name: "Продукты".to_owned(),
+                amount_a: Decimal::from(120),
+                amount_b: Decimal::from(100),
+                count_a: 2,
+                count_b: 1,
+                delta: Decimal::from(20),
+                delta_percent: Some(Decimal::from(20)),
+                share_a_percent: Decimal::from(100),
+                share_b_percent: Decimal::from(100),
+            }],
+            total: ComparisonTotal {
+                amount_a: Decimal::from(120),
+                amount_b: Decimal::from(100),
+                count_a: 2,
+                count_b: 1,
+                delta: Decimal::from(20),
+                delta_percent: Some(Decimal::from(20)),
+            },
+        };
+
+        let rows = comparison_period_rows(&report, Currency::Rub);
+
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].cells[0], "Продукты");
+        assert_eq!(rows[0].cells[1], "120.00");
+        assert!(!rows[0].is_total);
+        assert!(rows[1].is_total);
+        assert_eq!(rows[1].cells[0], "Итого");
     }
 }

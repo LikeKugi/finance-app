@@ -67,6 +67,12 @@ const DYNAMICS_MIN_WIDTHS: [f32; 5] = [100.0, 80.0, 100.0, 100.0, 80.0];
 const FORECAST_HEADERS: [&str; 3] = ["Период", "Оценка", "База расчёта"];
 const FORECAST_DEFAULT_WIDTHS: [f32; 3] = [130.0, 140.0, 320.0];
 const FORECAST_MIN_WIDTHS: [f32; 3] = [100.0, 100.0, 200.0];
+pub(crate) const VISIBLE_TABLE_ROWS: usize = 10;
+pub(crate) const TABLE_ROW_HEIGHT: f32 = 32.0;
+/// Фиксированная высота задаёт `DataTable` ограниченную область внутри
+/// вертикально прокручиваемого тела страницы; без неё виртуализированный
+/// список получает нулевую высоту и показывает только заголовки.
+pub(crate) const TABLE_HEIGHT: f32 = TABLE_ROW_HEIGHT * (VISIBLE_TABLE_ROWS as f32 + 1.0);
 
 type Choice = Entity<SelectState<Vec<SharedString>>>;
 type CategoryChoice = Entity<SelectState<Vec<CategoryFilterItem>>>;
@@ -320,12 +326,18 @@ impl TableDelegate for ComparisonTable {
         _: &mut Window,
         _: &mut Context<TableState<Self>>,
     ) -> Stateful<Div> {
-        let id = self.rows[row_ix].id.clone();
-        let row = div().id(format!("comparison-row-{id}"));
-        if self.rows[row_ix].is_total {
-            row.font_weight(FontWeight::BOLD)
-        } else {
-            row
+        match self.rows.get(row_ix) {
+            Some(row) => {
+                let element = div().id(format!("comparison-row-{}", row.id));
+                if row.is_total {
+                    element.font_weight(FontWeight::BOLD)
+                } else {
+                    element
+                }
+            }
+            // DataTable asks the delegate to render filler rows when its
+            // striped body is taller than the available data.
+            None => div().id(format!("comparison-filler-row-{row_ix}")),
         }
     }
 
@@ -1268,11 +1280,23 @@ impl ComparisonPage {
             .map(|rows| comparison_forecast_rows(rows, currency))
             .unwrap_or_default();
         self.period_table
-            .update(cx, |table, _| table.delegate_mut().set_rows(period_rows));
+            .update(cx, |table, cx| {
+                table.delegate_mut().set_rows(period_rows);
+                table.refresh(cx);
+                cx.notify();
+            });
         self.dynamics_table
-            .update(cx, |table, _| table.delegate_mut().set_rows(dynamics_rows));
+            .update(cx, |table, cx| {
+                table.delegate_mut().set_rows(dynamics_rows);
+                table.refresh(cx);
+                cx.notify();
+            });
         self.forecast_table
-            .update(cx, |table, _| table.delegate_mut().set_rows(forecast_rows));
+            .update(cx, |table, cx| {
+                table.delegate_mut().set_rows(forecast_rows);
+                table.refresh(cx);
+                cx.notify();
+            });
     }
 
     fn save_widths(
@@ -1291,7 +1315,11 @@ impl ComparisonPage {
             ComparisonTableKind::Dynamics => &self.dynamics_table,
             ComparisonTableKind::Forecast => &self.forecast_table,
         };
-        table.update(cx, |table, _| table.delegate_mut().set_widths(&widths));
+        table.update(cx, |table, cx| {
+            table.delegate_mut().set_widths(&widths);
+            table.refresh(cx);
+            cx.notify();
+        });
         if let Err(error) =
             finance_db::set_app_setting(&self.database, key, &format_widths(&widths))
         {
@@ -1300,7 +1328,7 @@ impl ComparisonPage {
     }
 
     fn render_period_table(&self) -> Div {
-        div().w_full().child(
+        div().size_full().child(
             DataTable::new(&self.period_table)
                 .stripe(true)
                 .bordered(true),
@@ -1308,7 +1336,7 @@ impl ComparisonPage {
     }
 
     fn render_dynamics_table(&self) -> Div {
-        div().w_full().child(
+        div().size_full().child(
             DataTable::new(&self.dynamics_table)
                 .stripe(true)
                 .bordered(true),
@@ -1316,11 +1344,22 @@ impl ComparisonPage {
     }
 
     fn render_forecast_table(&self) -> Div {
-        div().w_full().child(
+        div().size_full().child(
             DataTable::new(&self.forecast_table)
                 .stripe(true)
                 .bordered(true),
         )
+    }
+
+    fn table_frame(id: &'static str, table: impl IntoElement) -> impl IntoElement {
+        div()
+            .id(id)
+            .h(px(TABLE_HEIGHT))
+            .min_h(px(TABLE_HEIGHT))
+            .flex_shrink_0()
+            .w_full()
+            .overflow_x_scrollbar()
+            .child(table)
     }
 
     fn render_period_chart(&self, report: &PeriodComparisonReport, cx: &mut Context<Self>) -> Div {
@@ -1407,13 +1446,10 @@ impl ComparisonPage {
                     if favorable { success } else { danger },
                 ));
                 body = body.child(self.render_period_chart(report, cx));
-                body = body.child(
-                    div()
-                        .id("comparison-period-scroll")
-                        .w_full()
-                        .overflow_x_scrollbar()
-                        .child(self.render_period_table()),
-                );
+                body = body.child(Self::table_frame(
+                    "comparison-period-scroll",
+                    self.render_period_table(),
+                ));
             }
             ComparisonMode::Dynamics => {
                 if result.dynamics.is_empty() {
@@ -1443,13 +1479,10 @@ impl ComparisonPage {
                     data,
                     cx.theme().info,
                 ));
-                body = body.child(
-                    div()
-                        .id("comparison-dynamics-scroll")
-                        .w_full()
-                        .overflow_x_scrollbar()
-                        .child(self.render_dynamics_table()),
-                );
+                body = body.child(Self::table_frame(
+                    "comparison-dynamics-scroll",
+                    self.render_dynamics_table(),
+                ));
             }
             ComparisonMode::Forecast => {
                 let rows = match &result.forecast {
@@ -1506,13 +1539,10 @@ impl ComparisonPage {
                     forecast,
                     cx.theme().warning,
                 ));
-                body = body.child(
-                    div()
-                        .id("comparison-forecast-scroll")
-                        .w_full()
-                        .overflow_x_scrollbar()
-                        .child(self.render_forecast_table()),
-                );
+                body = body.child(Self::table_frame(
+                    "comparison-forecast-scroll",
+                    self.render_forecast_table(),
+                ));
             }
         }
         body
@@ -1539,7 +1569,7 @@ fn render_value(amount: &Decimal) -> f64 {
     amount.to_f64().unwrap_or(0.0)
 }
 
-fn comparison_period_rows(
+pub(crate) fn comparison_period_rows(
     report: &PeriodComparisonReport,
     currency: Currency,
 ) -> Vec<ComparisonTableRow> {
