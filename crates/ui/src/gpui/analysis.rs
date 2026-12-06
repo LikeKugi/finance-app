@@ -25,11 +25,13 @@ use gpui_kit::prelude::StatefulInteractiveElement;
 use gpui_kit::*;
 
 use super::analysis_details::DetailedAnalysisPage;
-use super::export::{spawn_export, ExportFormState, ExportHost};
+use super::export::{
+    render_export_notice, spawn_export, ExportFormState, ExportHost, ExportNotice,
+};
 use super::helpers::{format_currency, DATE_FORMAT};
 use super::selectable::{selectable_message, selectable_text};
 use super::support::collect_category_descendants;
-use finance_export::{ExportError, ExportFormat, Table};
+use finance_export::{ExportFormat, Table};
 
 const NONE_LABEL: &str = "Все";
 const DASHBOARD_CATEGORY_LIMIT: usize = 5;
@@ -227,6 +229,7 @@ pub(crate) struct AnalysisPage {
     tracker: RequestTracker,
     message: Option<String>,
     export_form: Option<ExportFormState>,
+    export_notice: Option<ExportNotice>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -344,6 +347,7 @@ impl AnalysisPage {
             tracker: RequestTracker::default(),
             message: None,
             export_form: None,
+            export_notice: None,
             _subscriptions: subscriptions,
         };
         page.reload(window, cx);
@@ -958,6 +962,10 @@ impl ExportHost for AnalysisPage {
         &mut self.export_form
     }
 
+    fn export_notice_mut(&mut self) -> &mut Option<ExportNotice> {
+        &mut self.export_notice
+    }
+
     fn export_adjacent_label(&self) -> Option<&'static str> {
         Some("Экспорт доходов и расходов за тот же период на соседние листы этого же файла")
     }
@@ -972,10 +980,12 @@ impl ExportHost for AnalysisPage {
             ExportFormat::Csv
         };
         let Some(summary) = self.tracker.current_report().cloned() else {
-            self.message = Some(
-                "Нет данных для экспорта: дождитесь загрузки отчёта «Общая аналитика».".to_owned(),
+            self.set_export_notice(
+                ExportNotice::failure(
+                    "Нет данных для экспорта: дождитесь загрузки отчёта «Общая аналитика».",
+                ),
+                cx,
             );
-            cx.notify();
             return;
         };
         let mut tables: Vec<Table> = vec![finance_export::analysis_table(&summary)];
@@ -1011,27 +1021,13 @@ impl ExportHost for AnalysisPage {
                         &rows,
                     )),
                     Err(error) => {
-                        self.message = Some(error.to_string());
-                        cx.notify();
+                        self.set_export_notice(ExportNotice::failure(error.to_string()), cx);
                         return;
                     }
                 }
             }
         }
         spawn_export(cx, "анализ", format, tables);
-    }
-
-    fn finish_export(&mut self, result: Result<PathBuf, ExportError>, cx: &mut Context<Self>) {
-        self.message = Some(match result {
-            Ok(path) => format!(
-                "Файл экспорта сохранён: {}",
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("export")
-            ),
-            Err(error) => error.to_string(),
-        });
-        cx.notify();
     }
 }
 
@@ -1092,6 +1088,7 @@ impl Render for AnalysisPage {
                 .on_click(cx.listener(|page: &mut Self, index: &usize, _, cx| {
                     if let Some(section) = AnalysisSection::ALL.get(*index) {
                         page.section = *section;
+                        page.dismiss_export_notice(cx);
                         cx.notify();
                     }
                 }))
@@ -1112,6 +1109,9 @@ impl Render for AnalysisPage {
                         message.clone(),
                         danger,
                     ));
+                }
+                if let Some(notice) = &self.export_notice {
+                    root = root.child(render_export_notice("analysis", notice, cx));
                 }
                 let body = if self.tracker.loading {
                     div()

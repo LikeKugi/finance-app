@@ -17,7 +17,7 @@ use gpui_kit::component::{ActiveTheme as _, Selectable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::selectable::selectable_text;
+use super::selectable::{selectable_message, selectable_text};
 
 /// Состояние диалога экспорта; живёт на странице, пока диалог открыт.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -28,10 +28,51 @@ pub(crate) struct ExportFormState {
     pub adjacent: bool,
 }
 
+/// Результат фоновой записи, показанный на странице.
+///
+/// Хранится отдельно от обычных сообщений страницы: пользователь может скрыть
+/// его вручную, а оболочка очищает уведомления при смене вкладки.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExportNotice {
+    pub text: String,
+    pub error: bool,
+}
+
+impl ExportNotice {
+    pub(crate) fn success(path: PathBuf) -> Self {
+        Self {
+            text: format!(
+                "Файл экспорта сохранён: {}",
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("export")
+            ),
+            error: false,
+        }
+    }
+
+    pub(crate) fn failure(message: impl Into<String>) -> Self {
+        Self {
+            text: message.into(),
+            error: true,
+        }
+    }
+
+    fn from_result(result: Result<PathBuf, ExportError>) -> Self {
+        match result {
+            Ok(path) => Self::success(path),
+            Err(error) => Self::failure(error.to_string()),
+        }
+    }
+}
+
 /// Контракт страницы с модулем экспорта.
 pub(crate) trait ExportHost {
     /// Состояние диалога; `None`, когда диалог закрыт.
     fn export_form(&mut self) -> &mut Option<ExportFormState>;
+
+    /// Результат последнего экспорта; `None`, когда уведомление скрыто.
+    fn export_notice_mut(&mut self) -> &mut Option<ExportNotice>;
 
     /// Подпись галочки «соседний лист»; `None` страница не поддерживает.
     fn export_adjacent_label(&self) -> Option<&'static str>;
@@ -41,11 +82,74 @@ pub(crate) trait ExportHost {
     where
         Self: Sized;
 
-    /// Показ результата фоновой записи в сообщении страницы.
+    /// Показ результата фоновой записи в уведомлении страницы.
     fn finish_export(&mut self, result: Result<PathBuf, ExportError>, cx: &mut Context<Self>)
     where
-        Self: Sized;
+        Self: Sized + 'static,
+    {
+        self.set_export_notice(ExportNotice::from_result(result), cx);
+    }
+
+    /// Запоминает результат экспорта для показа на странице.
+    fn set_export_notice(&mut self, notice: ExportNotice, cx: &mut Context<Self>)
+    where
+        Self: Sized + 'static,
+    {
+        *self.export_notice_mut() = Some(notice);
+        cx.notify();
+    }
+
+    /// Скрывает уведомление об экспорте (кнопкой или при смене вкладки).
+    fn dismiss_export_notice(&mut self, cx: &mut Context<Self>)
+    where
+        Self: Sized + 'static,
+    {
+        if self.export_notice_mut().take().is_some() {
+            cx.notify();
+        }
+    }
 }
+
+/// Уведомление об экспорте с кнопкой «Скрыть».
+///
+/// `id` должен быть стабильным префиксом страницы: ElementId кнопки и текста
+/// не должен меняться при повторных экспортах и обновлениях таблицы.
+pub(crate) fn render_export_notice<P>(
+    id: &'static str,
+    notice: &ExportNotice,
+    cx: &mut Context<P>,
+) -> AnyElement
+where
+    P: ExportHost + 'static,
+{
+    let color = if notice.error {
+        cx.theme().danger
+    } else {
+        cx.theme().success
+    };
+    div()
+        .id(format!("{id}-export-notice"))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(selectable_message(
+            format!("{id}-export-message"),
+            notice.text.clone(),
+            color,
+        ))
+        .child(
+            Button::new(format!("{id}-export-dismiss"))
+                .ghost()
+                .label(DISMISS_EXPORT_LABEL)
+                .on_click(cx.listener(|page: &mut P, _, _, cx| {
+                    page.dismiss_export_notice(cx);
+                })),
+        )
+        .into_any_element()
+}
+
+const DISMISS_EXPORT_LABEL: &str = "Скрыть";
 
 /// Открывает диалог экспорта из обработчика страницы.
 ///
@@ -232,4 +336,29 @@ pub(crate) fn spawn_export<P>(
         let _ = this.update(cx, |page, cx| page.finish_export(result, cx));
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ExportNotice, DISMISS_EXPORT_LABEL};
+    use std::path::PathBuf;
+
+    #[test]
+    fn export_notice_success_shows_file_name() {
+        let notice = ExportNotice::from_result(Ok(PathBuf::from("/tmp/доходы_2026.csv")));
+        assert_eq!(notice.text, "Файл экспорта сохранён: доходы_2026.csv");
+        assert!(!notice.error);
+    }
+
+    #[test]
+    fn export_notice_failure_keeps_error_text() {
+        let notice = ExportNotice::failure("Не удалось записать файл");
+        assert_eq!(notice.text, "Не удалось записать файл");
+        assert!(notice.error);
+    }
+
+    #[test]
+    fn dismiss_button_has_russian_label() {
+        assert_eq!(DISMISS_EXPORT_LABEL, "Скрыть");
+    }
 }

@@ -31,7 +31,9 @@ use gpui_kit::prelude::StatefulInteractiveElement;
 use gpui_kit::*;
 use rust_decimal::Decimal;
 
-use super::export::{spawn_export, ExportFormState, ExportHost};
+use super::export::{
+    render_export_notice, spawn_export, ExportFormState, ExportHost, ExportNotice,
+};
 use super::helpers::{card_label, expense_place_label, format_currency, format_date, DATE_FORMAT};
 use super::selectable::{
     selectable_message, selectable_right_aligned_table_cell, selectable_table_cell, selectable_text,
@@ -41,8 +43,7 @@ use super::support::{
     DIVISION_ROUNDING_WARNING,
 };
 use super::support::{date_period_range, DatePeriod, DatePeriodRange};
-use finance_export::{ExportError, ExportFormat, Table};
-use std::path::PathBuf;
+use finance_export::{ExportFormat, Table};
 
 const NONE_LABEL: &str = "Все";
 const NO_CARD_LABEL: &str = "Не по карте";
@@ -407,6 +408,7 @@ pub(crate) struct TransactionsPage {
     form: Option<Form>,
     confirm_discard: bool,
     export_form: Option<ExportFormState>,
+    export_notice: Option<ExportNotice>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -634,6 +636,7 @@ impl TransactionsPage {
             form: None,
             confirm_discard: false,
             export_form: None,
+            export_notice: None,
             _subscriptions: subscriptions,
         };
         page.reload_categories(window, cx);
@@ -2498,6 +2501,10 @@ impl ExportHost for TransactionsPage {
         &mut self.export_form
     }
 
+    fn export_notice_mut(&mut self) -> &mut Option<ExportNotice> {
+        &mut self.export_notice
+    }
+
     fn export_adjacent_label(&self) -> Option<&'static str> {
         Some(match self.kind {
             TransactionKind::Income => {
@@ -2547,7 +2554,7 @@ impl ExportHost for TransactionsPage {
                     &rows,
                 )),
                 Err(error) => {
-                    self.error(error.to_string(), cx);
+                    self.set_export_notice(ExportNotice::failure(error.to_string()), cx);
                     return;
                 }
             }
@@ -2557,22 +2564,6 @@ impl ExportHost for TransactionsPage {
             TransactionKind::Expense => "расходы",
         };
         spawn_export(cx, page_name, format, tables);
-    }
-
-    fn finish_export(&mut self, result: Result<PathBuf, ExportError>, cx: &mut Context<Self>) {
-        self.message = Some(match result {
-            Ok(path) => (
-                format!(
-                    "Файл экспорта сохранён: {}",
-                    path.file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or("export")
-                ),
-                false,
-            ),
-            Err(error) => (error.to_string(), true),
-        });
-        cx.notify();
     }
 }
 
@@ -2646,6 +2637,13 @@ impl Render for TransactionsPage {
                     danger,
                 ));
             }
+        }
+        if let Some(notice) = &self.export_notice {
+            let id = match self.kind {
+                TransactionKind::Income => "income-transactions",
+                TransactionKind::Expense => "expense-transactions",
+            };
+            root = root.child(render_export_notice(id, notice, cx));
         }
         if !has_active_category {
             root = root.child(selectable_text(

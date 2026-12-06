@@ -31,14 +31,15 @@ use gpui_kit::prelude::StatefulInteractiveElement;
 use gpui_kit::*;
 use rust_decimal::Decimal;
 
-use super::export::{spawn_export, ExportFormState, ExportHost};
+use super::export::{
+    render_export_notice, spawn_export, ExportFormState, ExportHost, ExportNotice,
+};
 use super::helpers::{card_label, expense_place_label, format_currency, format_date, DATE_FORMAT};
 use super::selectable::{
     selectable_message, selectable_right_aligned_table_cell, selectable_table_cell, selectable_text,
 };
 use super::support::{category_tree_labels, eligible_cards, text_suggestions};
-use finance_export::{ExportError, ExportFormat, Table};
-use std::path::PathBuf;
+use finance_export::{ExportFormat, Table};
 
 const ALL_LABEL: &str = "Все";
 const ALL_BANKS_LABEL: &str = "Все банки";
@@ -476,6 +477,7 @@ pub(crate) struct PaymentDocumentsPage {
     next_payment_form: Option<NextPaymentForm>,
     confirm_discard: bool,
     export_form: Option<ExportFormState>,
+    export_notice: Option<ExportNotice>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -583,6 +585,7 @@ impl PaymentDocumentsPage {
             next_payment_form: None,
             confirm_discard: false,
             export_form: None,
+            export_notice: None,
             _subscriptions: subscriptions,
         };
         page.reload(window, cx);
@@ -2313,6 +2316,10 @@ impl ExportHost for PaymentDocumentsPage {
         &mut self.export_form
     }
 
+    fn export_notice_mut(&mut self) -> &mut Option<ExportNotice> {
+        &mut self.export_notice
+    }
+
     fn export_adjacent_label(&self) -> Option<&'static str> {
         None
     }
@@ -2328,22 +2335,6 @@ impl ExportHost for PaymentDocumentsPage {
         };
         let tables: Vec<Table> = vec![finance_export::cards_table(&self.entries)];
         spawn_export(cx, "платёжные_документы", format, tables);
-    }
-
-    fn finish_export(&mut self, result: Result<PathBuf, ExportError>, cx: &mut Context<Self>) {
-        self.message = Some(match result {
-            Ok(path) => (
-                format!(
-                    "Файл экспорта сохранён: {}",
-                    path.file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or("export")
-                ),
-                false,
-            ),
-            Err(error) => (error.to_string(), true),
-        });
-        cx.notify();
     }
 }
 
@@ -2423,6 +2414,9 @@ impl Render for PaymentDocumentsPage {
                 message,
                 if is_error { danger } else { success },
             ));
+        }
+        if let Some(notice) = &self.export_notice {
+            root = root.child(render_export_notice("payment-documents", notice, cx));
         }
         root.child(self.render_table(cx))
     }

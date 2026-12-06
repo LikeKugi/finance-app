@@ -154,3 +154,7 @@ The recommended behavior intentionally standardizes category selection on Income
 ## Form Layout
 
 All create and edit forms, including inline forms and dialogs, must follow the shared spacing, field-layout, validation, and action-button rules in [`form-guidelines.md`](form-guidelines.md). That document defines the required button labels (`Сохранить` and `Отмена`) and their bottom-right placement; this page describes page-level actions and filters, not proof that existing forms already match the form standard.
+
+## Export Result Notices
+
+Income, Expenses, Savings, Payment Cards, Transfers, and Analysis keep the result of CSV/XLSX export in a separate page notice, colored by success or failure. Every notice has a `Скрыть` button that dismisses only that notice; other page messages stay untouched. Switching to another main tab clears export notices on all export-capable pages, including pages that are not currently visible. Switching Analysis sections also clears its notice. Background reloads that keep the same active tab (for example, MCP-triggered refreshes) do not dismiss notices.

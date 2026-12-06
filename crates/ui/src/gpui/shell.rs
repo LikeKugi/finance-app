@@ -7,6 +7,7 @@ use finance_db::Database;
 
 use super::analysis::AnalysisPage;
 use super::directories::DirectoriesPage;
+use super::export::ExportHost;
 use super::home::{all_page_links, described_sections, home_action_tab, HomeAction, HomeLink};
 use super::payment_documents::PaymentDocumentsPage;
 use super::quick_forms::QuickTransactionForm;
@@ -85,7 +86,24 @@ struct AppShell {
 
 impl AppShell {
     fn activate(&mut self, tab: PageTab, window: &mut Window, cx: &mut Context<Self>) {
+        // Фоновое обновление от MCP вызывает activate с уже открытой вкладкой:
+        // уведомления об экспорте скрываем только при реальной смене вкладки.
+        let tab_changed = self.active != tab;
         self.active = tab;
+        if tab_changed {
+            self.income
+                .update(cx, |page, cx| page.dismiss_export_notice(cx));
+            self.expenses
+                .update(cx, |page, cx| page.dismiss_export_notice(cx));
+            self.payment_documents
+                .update(cx, |page, cx| page.dismiss_export_notice(cx));
+            self.savings
+                .update(cx, |page, cx| page.dismiss_export_notice(cx));
+            self.transfers
+                .update(cx, |page, cx| page.dismiss_export_notice(cx));
+            self.analysis
+                .update(cx, |page, cx| page.dismiss_export_notice(cx));
+        }
         match tab {
             PageTab::Home => {
                 self.quick_form
