@@ -1653,7 +1653,7 @@ impl DetailedAnalysisPage {
                     .into_any_element(),
             ))
             .child(Self::filter_field(
-                "Регулярные расходы",
+                "Обязательные расходы",
                 170.0,
                 !expense || deposits,
                 (!deposits && expense && values.regular_filter.is_active()).then(|| {

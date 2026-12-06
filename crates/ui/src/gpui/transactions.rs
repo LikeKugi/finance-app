@@ -47,7 +47,7 @@ const EXPENSE_PLACE_LABEL: &str = "Место покупки";
 const EXPENSE_PLACE_FILTER_ITEM_ID: &str = "expense-place-filter-item";
 const INCOME_PAYMENT_FILTER_LABEL: &str = "Способ получения";
 const PAYMENT_FILTER_LABEL: &str = "Способ оплаты";
-const REGULAR_EXPENSE_FILTER_LABEL: &str = "Регулярные расходы";
+const REGULAR_EXPENSE_FILTER_LABEL: &str = "Обязательные расходы";
 const REGULAR_EXPENSE_FILTER_OPTIONS: [&str; 3] = ["Все", "Регулярные", "Не регулярные"];
 
 type Choice = Entity<SelectState<Vec<SharedString>>>;
@@ -3044,7 +3044,7 @@ mod tests {
 
     #[test]
     fn regular_filter_options_map_all_three_states() {
-        assert_eq!(REGULAR_EXPENSE_FILTER_LABEL, "Регулярные расходы");
+        assert_eq!(REGULAR_EXPENSE_FILTER_LABEL, "Обязательные расходы");
         assert_eq!(
             REGULAR_EXPENSE_FILTER_OPTIONS,
             ["Все", "Регулярные", "Не регулярные"]

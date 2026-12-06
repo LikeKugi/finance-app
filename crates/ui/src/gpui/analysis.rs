@@ -30,7 +30,7 @@ use super::selectable::{selectable_message, selectable_text};
 const NONE_LABEL: &str = "Все";
 const DASHBOARD_CATEGORY_LIMIT: usize = 5;
 
-const FOOTER_NOTE: &str = "Регулярные расходы входят в общую сумму расходов и определяются текущим признаком категории. Доли рассчитаны внутри каждой валюты. В подробном анализе используются отдельные фильтры.";
+const FOOTER_NOTE: &str = "Обязательные расходы входят в общую сумму расходов и определяются текущим признаком категории. Доли рассчитаны внутри каждой валюты. В подробном анализе используются отдельные фильтры.";
 const FOOTER_BALANCE_WARNING: &str = "Сальдо отражает только доходы и расходы, а не остатки на счетах. Переводы между своими счетами в него не входят. RUB и USD не пересчитываются.";
 
 type Choice = Entity<SelectState<Vec<SharedString>>>;
@@ -793,7 +793,7 @@ impl AnalysisPage {
                         ))
                         .child(card(
                             1,
-                            "Регулярные расходы",
+                            "Обязательные расходы",
                             regular.map_or(rust_decimal::Decimal::ZERO, |value| value.amount),
                             regular.map_or_else(
                                 || "Операций: 0".to_owned(),

@@ -1004,7 +1004,7 @@ impl DirectoriesPage {
                     .when(self.kind == TransactionKind::Expense, |fields| {
                         fields.child(
                             Checkbox::new("category-regular")
-                                .label("Регулярные расходы")
+                                .label("Обязательные расходы")
                                 .checked(form.is_regular)
                                 .on_click(cx.listener(|page, checked: &bool, _, cx| {
                                     if let Some(form) = page.category_form.as_mut() {
