@@ -10,7 +10,7 @@ use std::rc::Rc;
 use chrono::{Days, Local, Months, NaiveDate};
 use finance_core::{
     bucket_transactions, compare_periods, dynamics_rows, forecast_monthly, Category,
-    ComparisonError, ComparisonGranularity, ComparisonRow, Currency, DynamicsRow, ForecastRow,
+    ComparisonError, ComparisonGranularity, Currency, DynamicsRow, ForecastRow,
     PeriodComparisonReport, TransactionKind,
 };
 use finance_db::Database;
@@ -20,6 +20,9 @@ use gpui_kit::component::chart::{BarChart, LineChart};
 use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DatePickerState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
+use gpui_kit::component::table::{
+    Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState,
+};
 use gpui_kit::component::tooltip::Tooltip as ComponentTooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IndexPath, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -28,7 +31,9 @@ use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 
 use super::helpers::{format_currency, DATE_FORMAT};
-use super::selectable::{selectable_message, selectable_table_cell, selectable_text};
+use super::selectable::{
+    selectable_message, selectable_right_aligned_table_cell, selectable_table_cell, selectable_text,
+};
 use super::support::{category_tree_labels, date_period_range, DatePeriod, DatePeriodRange};
 
 const NONE_LABEL: &str = "Все";
@@ -45,10 +50,27 @@ const PRESET_PERIODS: [Option<DatePeriod>; 5] = [
 const MODE_LABELS: [&str; 3] = ["Период к периоду", "Динамика во времени", "Прогноз"];
 const HORIZON_LABELS: [&str; 4] = ["1 месяц", "3 месяца", "6 месяцев", "12 месяцев"];
 const HORIZONS: [u32; 4] = [1, 3, 6, 12];
-const TABLE_ID: &str = "comparison";
+const PERIOD_HEADERS: [&str; 7] = [
+    "Категория",
+    "Период A",
+    "Период B",
+    "Δ",
+    "Δ %",
+    "Доля A",
+    "Доля B",
+];
+const PERIOD_DEFAULT_WIDTHS: [f32; 7] = [230.0, 130.0, 130.0, 130.0, 100.0, 90.0, 90.0];
+const PERIOD_MIN_WIDTHS: [f32; 7] = [130.0, 100.0, 100.0, 100.0, 80.0, 70.0, 70.0];
+const DYNAMICS_HEADERS: [&str; 5] = ["Период", "Операций", "Сумма", "Δ", "Δ %"];
+const DYNAMICS_DEFAULT_WIDTHS: [f32; 5] = [130.0, 100.0, 140.0, 140.0, 100.0];
+const DYNAMICS_MIN_WIDTHS: [f32; 5] = [100.0, 80.0, 100.0, 100.0, 80.0];
+const FORECAST_HEADERS: [&str; 3] = ["Период", "Оценка", "База расчёта"];
+const FORECAST_DEFAULT_WIDTHS: [f32; 3] = [130.0, 140.0, 320.0];
+const FORECAST_MIN_WIDTHS: [f32; 3] = [100.0, 100.0, 200.0];
 
 type Choice = Entity<SelectState<Vec<SharedString>>>;
 type CategoryChoice = Entity<SelectState<Vec<CategoryFilterItem>>>;
+type ComparisonTableState = Entity<TableState<ComparisonTable>>;
 
 #[derive(Clone)]
 struct CategoryFilterItem {
@@ -81,6 +103,269 @@ use super::comparison_filters::{
     parse_filters, ComparisonFilters, ComparisonMode, ComparisonResult, ParsedComparisonFilters,
     RequestTracker,
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ComparisonTableKind {
+    Periods,
+    Dynamics,
+    Forecast,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum SortValue {
+    Text(String),
+    Count(usize),
+    Amount(Decimal),
+    OptionalAmount(Option<Decimal>),
+}
+
+#[derive(Clone)]
+pub(crate) struct ComparisonTableRow {
+    pub(crate) id: String,
+    pub(crate) cells: Vec<String>,
+    pub(crate) values: Vec<SortValue>,
+    pub(crate) is_total: bool,
+}
+
+impl ComparisonTableRow {
+    fn new(id: String, cells: Vec<String>, values: Vec<SortValue>) -> Self {
+        Self {
+            id,
+            cells,
+            values,
+            is_total: false,
+        }
+    }
+
+    fn total(id: String, cells: Vec<String>, values: Vec<SortValue>) -> Self {
+        Self {
+            id,
+            cells,
+            values,
+            is_total: true,
+        }
+    }
+}
+
+pub(crate) struct ComparisonTable {
+    kind: ComparisonTableKind,
+    rows: Vec<ComparisonTableRow>,
+    sort: Option<(usize, ColumnSort)>,
+    widths: Vec<f32>,
+}
+
+impl ComparisonTable {
+    fn new(kind: ComparisonTableKind, widths: Vec<f32>) -> Self {
+        Self {
+            kind,
+            rows: Vec::new(),
+            sort: Some((0, ColumnSort::Ascending)),
+            widths,
+        }
+    }
+
+    fn set_rows(&mut self, rows: Vec<ComparisonTableRow>) {
+        self.rows = rows;
+        self.sort_rows();
+    }
+
+    fn set_widths(&mut self, widths: &[f32]) {
+        self.widths = widths.to_vec();
+    }
+
+    fn sort_rows(&mut self) {
+        sort_comparison_table_rows(&mut self.rows, self.sort);
+    }
+}
+
+fn table_parts(
+    kind: ComparisonTableKind,
+) -> (
+    &'static [&'static str],
+    &'static [f32],
+    &'static [f32],
+    &'static str,
+) {
+    match kind {
+        ComparisonTableKind::Periods => (
+            &PERIOD_HEADERS,
+            &PERIOD_DEFAULT_WIDTHS,
+            &PERIOD_MIN_WIDTHS,
+            "table_columns.comparison.periods.v1",
+        ),
+        ComparisonTableKind::Dynamics => (
+            &DYNAMICS_HEADERS,
+            &DYNAMICS_DEFAULT_WIDTHS,
+            &DYNAMICS_MIN_WIDTHS,
+            "table_columns.comparison.dynamics.v1",
+        ),
+        ComparisonTableKind::Forecast => (
+            &FORECAST_HEADERS,
+            &FORECAST_DEFAULT_WIDTHS,
+            &FORECAST_MIN_WIDTHS,
+            "table_columns.comparison.forecast.v1",
+        ),
+    }
+}
+
+fn format_widths(widths: &[f32]) -> String {
+    widths
+        .iter()
+        .map(|width| width.round().to_string())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn parse_widths(value: &str) -> Option<Vec<f32>> {
+    value
+        .split(',')
+        .map(|part| part.trim().parse::<f32>().ok())
+        .collect::<Option<Vec<_>>>()
+}
+
+fn valid_widths(widths: &[f32], minimums: &[f32], count: usize) -> bool {
+    widths.len() == count
+        && widths
+            .iter()
+            .zip(minimums)
+            .all(|(width, minimum)| width.is_finite() && (*minimum..=600.0).contains(width))
+}
+
+fn load_widths(database: &Database, kind: ComparisonTableKind) -> Vec<f32> {
+    let (_, defaults, minimums, key) = table_parts(kind);
+    match finance_db::get_app_setting(database, key) {
+        Ok(Some(value)) => parse_widths(&value)
+            .filter(|widths| valid_widths(widths, minimums, defaults.len()))
+            .unwrap_or_else(|| defaults.to_vec()),
+        Ok(None) => defaults.to_vec(),
+        Err(error) => {
+            eprintln!("Не удалось прочитать ширину колонок сравнения: {error}");
+            defaults.to_vec()
+        }
+    }
+}
+
+pub(crate) fn sort_comparison_table_rows(
+    rows: &mut [ComparisonTableRow],
+    sort: Option<(usize, ColumnSort)>,
+) {
+    let Some((column, direction)) = sort else {
+        return;
+    };
+    rows.sort_by(|left, right| {
+        // Строка «Итого» всегда остаётся последней, независимо от сортировки.
+        if left.is_total != right.is_total {
+            return if left.is_total {
+                std::cmp::Ordering::Greater
+            } else {
+                std::cmp::Ordering::Less
+            };
+        }
+        let ordering = match (left.values.get(column), right.values.get(column)) {
+            (Some(SortValue::Text(a)), Some(SortValue::Text(b))) => {
+                a.to_lowercase().cmp(&b.to_lowercase())
+            }
+            (Some(SortValue::Count(a)), Some(SortValue::Count(b))) => a.cmp(b),
+            (Some(SortValue::Amount(a)), Some(SortValue::Amount(b))) => a.cmp(b),
+            (Some(SortValue::OptionalAmount(a)), Some(SortValue::OptionalAmount(b))) => a.cmp(b),
+            _ => std::cmp::Ordering::Equal,
+        };
+        let ordering = if direction == ColumnSort::Descending {
+            ordering.reverse()
+        } else {
+            ordering
+        };
+        ordering.then_with(|| left.id.cmp(&right.id))
+    });
+}
+
+impl TableDelegate for ComparisonTable {
+    fn columns_count(&self, _: &App) -> usize {
+        table_parts(self.kind).0.len()
+    }
+
+    fn rows_count(&self, _: &App) -> usize {
+        self.rows.len()
+    }
+
+    fn column(&self, col_ix: usize, _: &App) -> Column {
+        let (headers, _, minimums, _) = table_parts(self.kind);
+        let mut column = Column::new(headers[col_ix], headers[col_ix])
+            .width(px(self.widths[col_ix]))
+            .min_width(px(minimums[col_ix]))
+            .resizable(true)
+            .movable(false);
+        let direction = self
+            .sort
+            .filter(|(column, _)| *column == col_ix)
+            .map_or(ColumnSort::Default, |(_, direction)| direction);
+        column = column.sort(direction);
+        column
+    }
+
+    fn perform_sort(
+        &mut self,
+        col_ix: usize,
+        sort: ColumnSort,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) {
+        self.sort = (sort != ColumnSort::Default).then_some((col_ix, sort));
+        self.sort_rows();
+    }
+
+    fn render_tr(
+        &mut self,
+        row_ix: usize,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        let id = self.rows[row_ix].id.clone();
+        let row = div().id(format!("comparison-row-{id}"));
+        if self.rows[row_ix].is_total {
+            row.font_weight(FontWeight::BOLD)
+        } else {
+            row
+        }
+    }
+
+    fn render_td(
+        &mut self,
+        row_ix: usize,
+        col_ix: usize,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let row = &self.rows[row_ix];
+        let value = row.cells[col_ix].clone();
+        if col_ix == 0 {
+            selectable_table_cell("comparison", &row.id, col_ix, value).into_any_element()
+        } else {
+            selectable_right_aligned_table_cell("comparison", &row.id, col_ix, value)
+                .into_any_element()
+        }
+    }
+
+    fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
+        self.rows
+            .get(row_ix)
+            .and_then(|row| row.cells.get(col_ix))
+            .map(|value| SharedString::from(value.clone()))
+    }
+
+    fn render_empty(
+        &mut self,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(selectable_text("comparison-table-empty", "Операций нет."))
+    }
+}
 
 fn selected_date(state: &DatePickerState) -> Option<NaiveDate> {
     match state.date() {
@@ -155,14 +440,15 @@ pub(crate) struct ComparisonPage {
     granularity: Choice,
     horizon: Choice,
     tracker: RequestTracker,
+    period_table: ComparisonTableState,
+    dynamics_table: ComparisonTableState,
+    forecast_table: ComparisonTableState,
     kind_value: TransactionKind,
     mode_value: ComparisonMode,
     currency_value: Currency,
     granularity_value: ComparisonGranularity,
     horizon_value: u32,
     message: Option<String>,
-    sort_column: usize,
-    sort_desc: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -442,6 +728,32 @@ impl ComparisonPage {
                 cx.notify();
             },
         ));
+        let make_table = |kind: ComparisonTableKind,
+                          window: &mut Window,
+                          cx: &mut Context<Self>| {
+            let widths = load_widths(&database, kind);
+            cx.new(|cx| {
+                TableState::new(ComparisonTable::new(kind, widths), window, cx).col_movable(false)
+            })
+        };
+        let period_table = make_table(ComparisonTableKind::Periods, window, cx);
+        let dynamics_table = make_table(ComparisonTableKind::Dynamics, window, cx);
+        let forecast_table = make_table(ComparisonTableKind::Forecast, window, cx);
+        for (table, kind) in [
+            (&period_table, ComparisonTableKind::Periods),
+            (&dynamics_table, ComparisonTableKind::Dynamics),
+            (&forecast_table, ComparisonTableKind::Forecast),
+        ] {
+            subscriptions.push(cx.subscribe_in(
+                table,
+                window,
+                move |this: &mut Self, _, event: &TableEvent, _, cx| {
+                    if let TableEvent::ColumnWidthsChanged(widths) = event {
+                        this.save_widths(kind, widths, cx);
+                    }
+                },
+            ));
+        }
 
         let mut page = Self {
             database,
@@ -470,9 +782,10 @@ impl ComparisonPage {
             granularity_value: ComparisonGranularity::Week,
             horizon_value: HORIZONS[0],
             tracker: RequestTracker::default(),
+            period_table,
+            dynamics_table,
+            forecast_table,
             message: None,
-            sort_column: 0,
-            sort_desc: true,
             _subscriptions: subscriptions,
         };
         page.reload(window, cx);
@@ -708,7 +1021,11 @@ impl ComparisonPage {
             let result = task.await;
             let _ = window_handle.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |page, cx| {
-                    if page.tracker.accept(generation, filters, result) {
+                    let accepted = page.tracker.accept(generation, filters, result.clone());
+                    if accepted {
+                        if let Ok(loaded) = &result {
+                            page.set_result_tables(loaded, cx);
+                        }
                         page.update_currency_options(window, cx);
                         cx.notify();
                     }
@@ -937,138 +1254,72 @@ impl ComparisonPage {
             .child(actions)
     }
 
-    fn set_sort(&mut self, column: usize) {
-        if self.sort_column == column {
-            self.sort_desc = !self.sort_desc;
-        } else {
-            self.sort_column = column;
-            self.sort_desc = true;
+    fn set_result_tables(&self, result: &ComparisonResult, cx: &mut Context<Self>) {
+        let currency = self.currency_value;
+        let period_rows = result
+            .period
+            .as_ref()
+            .map(|report| comparison_period_rows(report, currency))
+            .unwrap_or_default();
+        let dynamics_rows = comparison_dynamics_rows(&result.dynamics, currency);
+        let forecast_rows = result
+            .forecast
+            .as_ref()
+            .map(|rows| comparison_forecast_rows(rows, currency))
+            .unwrap_or_default();
+        self.period_table
+            .update(cx, |table, _| table.delegate_mut().set_rows(period_rows));
+        self.dynamics_table
+            .update(cx, |table, _| table.delegate_mut().set_rows(dynamics_rows));
+        self.forecast_table
+            .update(cx, |table, _| table.delegate_mut().set_rows(forecast_rows));
+    }
+
+    fn save_widths(
+        &mut self,
+        kind: ComparisonTableKind,
+        widths: &[Pixels],
+        cx: &mut Context<Self>,
+    ) {
+        let widths: Vec<f32> = widths.iter().map(|width| f32::from(*width)).collect();
+        let (headers, _, minimums, key) = table_parts(kind);
+        if !valid_widths(&widths, minimums, headers.len()) {
+            return;
+        }
+        let table = match kind {
+            ComparisonTableKind::Periods => &self.period_table,
+            ComparisonTableKind::Dynamics => &self.dynamics_table,
+            ComparisonTableKind::Forecast => &self.forecast_table,
+        };
+        table.update(cx, |table, _| table.delegate_mut().set_widths(&widths));
+        if let Err(error) =
+            finance_db::set_app_setting(&self.database, key, &format_widths(&widths))
+        {
+            self.message = Some(format!("Не удалось сохранить ширину колонок: {error}"));
         }
     }
 
-    fn render_period_table(&self, report: &PeriodComparisonReport, cx: &mut Context<Self>) -> Div {
-        let currency = self.currency_value;
-        let rows = sorted_comparison_rows(report.rows.clone(), self.sort_column, self.sort_desc);
-        let rows: Vec<_> = rows
-            .into_iter()
-            .map(|row| {
-                (
-                    format!("{}-{}", currency.code(), row.category_id),
-                    vec![
-                        row.category_name,
-                        format_currency(&row.amount_a, 2),
-                        format_currency(&row.amount_b, 2),
-                        format_signed_amount(row.delta, currency),
-                        format_percent(row.delta_percent),
-                        format_percent(Some(row.share_a_percent)),
-                        format_percent(Some(row.share_b_percent)),
-                    ],
-                )
-            })
-            .collect();
-        let total = vec![
-            "Итого".to_owned(),
-            format_currency(&report.total.amount_a, 2),
-            format_currency(&report.total.amount_b, 2),
-            format_signed_amount(report.total.delta, currency),
-            format_percent(report.total.delta_percent),
-            String::new(),
-            String::new(),
-        ];
-        let mut table = render_grid_table(TABLE_ID, &comparison_columns(), rows, Some(total));
-        let sort = self.sort_column;
-        table = table.child(
-            div().flex().flex_wrap().gap_2().pt_2().children(
-                comparison_columns()
-                    .iter()
-                    .enumerate()
-                    .map(|(index, (title, _))| {
-                        Button::new(("comparison-sort", index))
-                            .small()
-                            .label(format!(
-                                "{title}{}",
-                                if sort == index {
-                                    if self.sort_desc {
-                                        " ↓"
-                                    } else {
-                                        " ↑"
-                                    }
-                                } else {
-                                    ""
-                                }
-                            ))
-                            .on_click(
-                                cx.listener(move |page: &mut Self, _, _, _cx| page.set_sort(index)),
-                            )
-                    }),
-            ),
-        );
-        table
-    }
-
-    fn render_dynamics_table(&self, rows: &[DynamicsRow]) -> Div {
-        let currency = self.currency_value;
-        let cells: Vec<_> = rows
-            .iter()
-            .map(|row| {
-                (
-                    row.bucket.label.clone(),
-                    vec![
-                        row.bucket.label.clone(),
-                        row.bucket.transaction_count.to_string(),
-                        format_currency(&row.bucket.amount, 2),
-                        row.delta.map_or_else(
-                            || "—".to_owned(),
-                            |delta| format_signed_amount(delta, currency),
-                        ),
-                        format_percent(row.delta_percent),
-                    ],
-                )
-            })
-            .collect();
-        render_grid_table(
-            "comparison-dynamics",
-            &[
-                ("Период", 130.0),
-                ("Операций", 100.0),
-                ("Сумма", 140.0),
-                ("Δ", 140.0),
-                ("Δ %", 120.0),
-            ],
-            cells,
-            None,
+    fn render_period_table(&self) -> Div {
+        div().w_full().child(
+            DataTable::new(&self.period_table)
+                .stripe(true)
+                .bordered(true),
         )
     }
 
-    fn render_forecast_table(&self, rows: &[ForecastRow]) -> Div {
-        let currency = self.currency_value;
-        let cells: Vec<_> = rows
-            .iter()
-            .map(|row| {
-                (
-                    row.label.clone(),
-                    vec![
-                        row.label.clone(),
-                        format_currency(&row.estimate, 2),
-                        format!(
-                            "{}; взвешенное среднее за {} полн. мес., веса 1..{}",
-                            currency.code(),
-                            row.base_bucket_count,
-                            row.base_weight_sum
-                        ),
-                    ],
-                )
-            })
-            .collect();
-        render_grid_table(
-            "comparison-forecast",
-            &[
-                ("Период", 130.0),
-                ("Оценка", 140.0),
-                ("База расчёта", 320.0),
-            ],
-            cells,
-            None,
+    fn render_dynamics_table(&self) -> Div {
+        div().w_full().child(
+            DataTable::new(&self.dynamics_table)
+                .stripe(true)
+                .bordered(true),
+        )
+    }
+
+    fn render_forecast_table(&self) -> Div {
+        div().w_full().child(
+            DataTable::new(&self.forecast_table)
+                .stripe(true)
+                .bordered(true),
         )
     }
 
@@ -1161,7 +1412,7 @@ impl ComparisonPage {
                         .id("comparison-period-scroll")
                         .w_full()
                         .overflow_x_scrollbar()
-                        .child(self.render_period_table(report, cx)),
+                        .child(self.render_period_table()),
                 );
             }
             ComparisonMode::Dynamics => {
@@ -1197,7 +1448,7 @@ impl ComparisonPage {
                         .id("comparison-dynamics-scroll")
                         .w_full()
                         .overflow_x_scrollbar()
-                        .child(self.render_dynamics_table(&result.dynamics)),
+                        .child(self.render_dynamics_table()),
                 );
             }
             ComparisonMode::Forecast => {
@@ -1260,7 +1511,7 @@ impl ComparisonPage {
                         .id("comparison-forecast-scroll")
                         .w_full()
                         .overflow_x_scrollbar()
-                        .child(self.render_forecast_table(rows)),
+                        .child(self.render_forecast_table()),
                 );
             }
         }
@@ -1288,94 +1539,117 @@ fn render_value(amount: &Decimal) -> f64 {
     amount.to_f64().unwrap_or(0.0)
 }
 
-pub(crate) fn sorted_comparison_rows(
-    mut rows: Vec<ComparisonRow>,
-    column: usize,
-    descending: bool,
-) -> Vec<ComparisonRow> {
-    let compare = |left: &ComparisonRow, right: &ComparisonRow| -> std::cmp::Ordering {
-        match column {
-            0 => left.category_name.cmp(&right.category_name),
-            1 => left.amount_a.cmp(&right.amount_a),
-            2 => left.amount_b.cmp(&right.amount_b),
-            3 => left.delta.cmp(&right.delta),
-            4 => left.delta_percent.cmp(&right.delta_percent),
-            5 => left.share_a_percent.cmp(&right.share_a_percent),
-            6 => left.share_b_percent.cmp(&right.share_b_percent),
-            _ => std::cmp::Ordering::Equal,
-        }
-    };
-    rows.sort_by(|left, right| {
-        let order = compare(left, right);
-        if descending {
-            order.reverse()
-        } else {
-            order
-        }
-    });
+fn comparison_period_rows(
+    report: &PeriodComparisonReport,
+    currency: Currency,
+) -> Vec<ComparisonTableRow> {
+    let mut rows: Vec<_> = report
+        .rows
+        .iter()
+        .map(|row| {
+            ComparisonTableRow::new(
+                format!(
+                    "{}-{}-{}",
+                    currency.code(),
+                    row.category_id,
+                    row.category_name
+                ),
+                vec![
+                    row.category_name.clone(),
+                    format_currency(&row.amount_a, 2),
+                    format_currency(&row.amount_b, 2),
+                    format_signed_amount(row.delta, currency),
+                    format_percent(row.delta_percent),
+                    format_percent(Some(row.share_a_percent)),
+                    format_percent(Some(row.share_b_percent)),
+                ],
+                vec![
+                    SortValue::Text(row.category_name.clone()),
+                    SortValue::Amount(row.amount_a),
+                    SortValue::Amount(row.amount_b),
+                    SortValue::Amount(row.delta),
+                    SortValue::OptionalAmount(row.delta_percent),
+                    SortValue::Amount(row.share_a_percent),
+                    SortValue::Amount(row.share_b_percent),
+                ],
+            )
+        })
+        .collect();
+    rows.push(ComparisonTableRow::total(
+        format!("{}-total", currency.code()),
+        vec![
+            "Итого".to_owned(),
+            format_currency(&report.total.amount_a, 2),
+            format_currency(&report.total.amount_b, 2),
+            format_signed_amount(report.total.delta, currency),
+            format_percent(report.total.delta_percent),
+            String::new(),
+            String::new(),
+        ],
+        vec![
+            SortValue::Text("Итого".to_owned()),
+            SortValue::Amount(report.total.amount_a),
+            SortValue::Amount(report.total.amount_b),
+            SortValue::Amount(report.total.delta),
+            SortValue::OptionalAmount(report.total.delta_percent),
+            SortValue::Amount(Decimal::ZERO),
+            SortValue::Amount(Decimal::ZERO),
+        ],
+    ));
     rows
 }
 
-fn comparison_columns() -> [(&'static str, f32); 7] {
-    [
-        ("Категория", 230.0),
-        ("Период A", 120.0),
-        ("Период B", 120.0),
-        ("Δ", 120.0),
-        ("Δ %", 110.0),
-        ("Доля A", 90.0),
-        ("Доля B", 90.0),
-    ]
+fn comparison_dynamics_rows(rows: &[DynamicsRow], currency: Currency) -> Vec<ComparisonTableRow> {
+    rows.iter()
+        .map(|row| {
+            ComparisonTableRow::new(
+                row.bucket.label.clone(),
+                vec![
+                    row.bucket.label.clone(),
+                    row.bucket.transaction_count.to_string(),
+                    format_currency(&row.bucket.amount, 2),
+                    row.delta.map_or_else(
+                        || "—".to_owned(),
+                        |delta| format_signed_amount(delta, currency),
+                    ),
+                    format_percent(row.delta_percent),
+                ],
+                vec![
+                    SortValue::Text(row.bucket.label.clone()),
+                    SortValue::Count(row.bucket.transaction_count),
+                    SortValue::Amount(row.bucket.amount),
+                    SortValue::OptionalAmount(row.delta),
+                    SortValue::OptionalAmount(row.delta_percent),
+                ],
+            )
+        })
+        .collect()
 }
 
-fn render_grid_table(
-    id: &'static str,
-    columns: &[(&'static str, f32)],
-    rows: Vec<(String, Vec<String>)>,
-    total: Option<Vec<String>>,
-) -> Div {
-    let mut table = div().flex().flex_col().gap_0().min_w_0();
-    for (index, (title, width)) in columns.iter().enumerate() {
-        table = table.child(
-            div()
-                .flex()
-                .w(px(*width))
-                .flex_none()
-                .px_2()
-                .py_1()
-                .font_weight(FontWeight::BOLD)
-                .child(selectable_text(format!("{id}-header-{index}"), *title)),
-        );
-    }
-    for (row_id, cells) in rows {
-        let mut row = div().flex().w_full();
-        for (index, cell) in cells.into_iter().enumerate() {
-            row = row.child(
-                div()
-                    .w(px(columns.get(index).map_or(100.0, |(_, width)| *width)))
-                    .flex_none()
-                    .px_2()
-                    .py_1()
-                    .child(selectable_table_cell(id, row_id.clone(), index, cell)),
+fn comparison_forecast_rows(rows: &[ForecastRow], currency: Currency) -> Vec<ComparisonTableRow> {
+    rows.iter()
+        .map(|row| {
+            let base = format!(
+                "{}; взвешенное среднее за {} полн. мес., веса 1..{}",
+                currency.code(),
+                row.base_bucket_count,
+                row.base_weight_sum
             );
-        }
-        table = table.child(row);
-    }
-    if let Some(cells) = total {
-        let mut row = div().flex().w_full().font_weight(FontWeight::BOLD);
-        for (index, cell) in cells.into_iter().enumerate() {
-            row = row.child(
-                div()
-                    .w(px(columns.get(index).map_or(100.0, |(_, width)| *width)))
-                    .flex_none()
-                    .px_2()
-                    .py_1()
-                    .child(selectable_text(format!("{id}-total-{index}"), cell)),
-            );
-        }
-        table = table.child(row);
-    }
-    table
+            ComparisonTableRow::new(
+                row.label.clone(),
+                vec![
+                    row.label.clone(),
+                    format_currency(&row.estimate, 2),
+                    base.clone(),
+                ],
+                vec![
+                    SortValue::Text(row.label.clone()),
+                    SortValue::Amount(row.estimate),
+                    SortValue::Text(base),
+                ],
+            )
+        })
+        .collect()
 }
 
 impl Render for ComparisonPage {

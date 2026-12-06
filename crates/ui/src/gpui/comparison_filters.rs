@@ -140,9 +140,13 @@ impl RequestTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gpui::comparison::{delta_is_favorable, delta_summary, sorted_comparison_rows};
+    use crate::gpui::comparison::{
+        delta_is_favorable, delta_summary, sort_comparison_table_rows, ComparisonTableRow,
+        SortValue,
+    };
     use crate::gpui::helpers::DATE_FORMAT;
-    use finance_core::{ComparisonRow, ComparisonTotal};
+    use finance_core::ComparisonTotal;
+    use gpui_kit::component::table::ColumnSort;
     use rust_decimal::Decimal;
 
     fn filters(from: &str, to: &str, b_from: &str, b_to: &str) -> ComparisonFilters {
@@ -247,20 +251,26 @@ mod tests {
     }
 
     #[test]
-    fn sorted_rows_use_typed_decimal_values() {
-        let row = |id, amount| ComparisonRow {
-            category_id: id,
-            category_name: format!("Категория {id}"),
-            amount_a: Decimal::from(amount),
-            amount_b: Decimal::ZERO,
-            count_a: 1,
-            count_b: 0,
-            delta: Decimal::from(amount),
-            delta_percent: None,
-            share_a_percent: Decimal::ONE_HUNDRED,
-            share_b_percent: Decimal::ZERO,
+    fn table_rows_sort_by_exact_values_and_total_stays_last() {
+        let row = |id: &str, amount: i64, total| ComparisonTableRow {
+            id: id.to_owned(),
+            cells: vec![id.to_owned(), amount.to_string()],
+            values: vec![
+                SortValue::Text(id.to_owned()),
+                SortValue::Amount(Decimal::from(amount)),
+            ],
+            is_total: total,
         };
-        let rows = sorted_comparison_rows(vec![row(1, 5), row(2, 20)], 1, true);
-        assert!(rows[0].category_id == 2);
+        let mut rows = vec![
+            row("a", 5, false),
+            row("b", 20, false),
+            row("total", 0, true),
+        ];
+
+        sort_comparison_table_rows(&mut rows, Some((1, ColumnSort::Descending)));
+
+        assert!(rows[0].id == "b");
+        assert!(rows[1].id == "a");
+        assert!(rows[2].id == "total");
     }
 }
