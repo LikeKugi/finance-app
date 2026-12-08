@@ -236,6 +236,33 @@ pub struct ComparisonTotal {
     pub count_b: usize,
     pub delta: Decimal,
     pub delta_percent: Option<Decimal>,
+    pub regular_amount_a: Decimal,
+    pub regular_amount_b: Decimal,
+    pub regular_count_a: usize,
+    pub regular_count_b: usize,
+    pub regular_delta: Decimal,
+}
+
+fn regular_totals(
+    transactions: &[DatedAnalysisTransaction],
+    kind: TransactionKind,
+    currency: Currency,
+) -> Result<(Decimal, usize), ComparisonError> {
+    if kind != TransactionKind::Expense {
+        return Ok((Decimal::ZERO, 0));
+    }
+    let mut amount = Decimal::ZERO;
+    let mut count = 0usize;
+    for entry in transactions {
+        if matches(entry, kind, currency) && entry.transaction.is_regular {
+            if entry.transaction.amount <= Decimal::ZERO {
+                return Err(ComparisonError::InvalidAmount);
+            }
+            amount = checked_add_amount(amount, entry.transaction.amount)?;
+            count = count.checked_add(1).ok_or(ComparisonError::Overflow)?;
+        }
+    }
+    Ok((amount, count))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -302,6 +329,8 @@ pub fn compare_periods(
 ) -> Result<PeriodComparisonReport, ComparisonError> {
     let (a, total_a, count_a) = category_totals(transactions_a, kind, currency)?;
     let (b, total_b, count_b) = category_totals(transactions_b, kind, currency)?;
+    let (regular_amount_a, regular_count_a) = regular_totals(transactions_a, kind, currency)?;
+    let (regular_amount_b, regular_count_b) = regular_totals(transactions_b, kind, currency)?;
     let delta_total = total_a
         .checked_sub(total_b)
         .ok_or(ComparisonError::Overflow)?;
@@ -348,6 +377,13 @@ pub fn compare_periods(
             count_b,
             delta: delta_total,
             delta_percent: delta_percent(delta_total, total_b)?,
+            regular_amount_a,
+            regular_amount_b,
+            regular_count_a,
+            regular_count_b,
+            regular_delta: regular_amount_a
+                .checked_sub(regular_amount_b)
+                .ok_or(ComparisonError::Overflow)?,
         },
     })
 }

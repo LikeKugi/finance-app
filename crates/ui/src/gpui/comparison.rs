@@ -1308,15 +1308,38 @@ impl ComparisonPage {
                             .flex()
                             .flex_wrap()
                             .gap_2()
-                            .child(metric(
+                            .child(metric_with_secondary(
                                 "Период A",
                                 counted(total.amount_a, total.count_a, c),
+                                (query.kind == TransactionKind::Expense).then(|| {
+                                    format!(
+                                        "Обязательные: {}",
+                                        counted(total.regular_amount_a, total.regular_count_a, c)
+                                    )
+                                }),
                             ))
-                            .child(metric(
+                            .child(metric_with_secondary(
                                 "Период B",
                                 counted(total.amount_b, total.count_b, c),
+                                (query.kind == TransactionKind::Expense).then(|| {
+                                    format!(
+                                        "Обязательные: {}",
+                                        counted(total.regular_amount_b, total.regular_count_b, c)
+                                    )
+                                }),
                             ))
-                            .child(metric("Разница A − B", signed_money(total.delta, c))),
+                            .child(metric_with_secondary(
+                                "Разница A − B",
+                                signed_money(total.delta, c),
+                                (query.kind == TransactionKind::Expense).then(|| {
+                                    format!(
+                                        "Обязательные: {} · операций: {:+}",
+                                        signed_money(total.regular_delta, c),
+                                        total.regular_count_a as i128
+                                            - total.regular_count_b as i128
+                                    )
+                                }),
+                            )),
                     )
                     .child(b_desc);
                 TableKind::Periods
@@ -1393,8 +1416,8 @@ fn field(label: &'static str, width: f32, control: impl IntoElement) -> Div {
         .child(control)
 }
 
-fn metric(title: &'static str, value: String) -> Div {
-    div()
+fn metric_with_secondary(title: &'static str, value: String, secondary: Option<String>) -> Div {
+    let metric = div()
         .flex_1()
         .min_w(px(190.0))
         .flex()
@@ -1402,7 +1425,12 @@ fn metric(title: &'static str, value: String) -> Div {
         .gap_1()
         .p_2()
         .child(div().text_size(px(12.0)).child(title))
-        .child(div().font_weight(FontWeight::BOLD).child(value))
+        .child(div().font_weight(FontWeight::BOLD).child(value));
+    if let Some(secondary) = secondary {
+        metric.child(div().text_size(px(12.0)).child(secondary))
+    } else {
+        metric
+    }
 }
 
 fn empty_report() -> Div {
