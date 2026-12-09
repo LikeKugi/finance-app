@@ -2729,7 +2729,10 @@ fn validate_operation_template(details: &OperationTemplateDetails) -> Result<(),
         || details.payment_document_id.is_some()
         || details.expense_place_id.is_some()
         || details.affects_deposit_rate.is_some()
-        || details.comment.as_deref().is_some_and(|s| !s.trim().is_empty());
+        || details
+            .comment
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
 
     if !has_any_value {
         return Err(DomainError::InvalidOperationTemplate);

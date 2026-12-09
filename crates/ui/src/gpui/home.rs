@@ -13,6 +13,7 @@ pub(crate) enum HomeAction {
     Transfers,
     PaymentDocuments,
     Analysis,
+    Templates,
     Settings,
 }
 
@@ -26,6 +27,7 @@ pub(crate) const fn home_action_tab(action: HomeAction) -> PageTab {
         HomeAction::Transfers => PageTab::Transfers,
         HomeAction::PaymentDocuments => PageTab::PaymentDocuments,
         HomeAction::Analysis => PageTab::Analysis,
+        HomeAction::Templates => PageTab::Templates,
         HomeAction::Settings => PageTab::Settings,
     }
 }
@@ -58,7 +60,7 @@ pub(crate) fn described_sections() -> [HomeLink; 3] {
 }
 
 /// Ссылки на все страницы приложения, включая три описанных выше раздела.
-pub(crate) fn all_page_links() -> [HomeLink; 8] {
+pub(crate) fn all_page_links() -> [HomeLink; 9] {
     [
         HomeLink {
             title: "Расходы",
@@ -94,6 +96,11 @@ pub(crate) fn all_page_links() -> [HomeLink; 8] {
             title: "Справочники",
             description: "Банки, категории, места трат и валюты",
             action: HomeAction::Directories,
+        },
+        HomeLink {
+            title: "Шаблоны",
+            description: "Сохранённые наборы полей для быстрого ввода операций",
+            action: HomeAction::Templates,
         },
         HomeLink {
             title: "Настройки",
@@ -138,6 +145,7 @@ mod tests {
                 "Накопления",
                 "Анализ",
                 "Справочники",
+                "Шаблоны",
                 "Настройки",
             ]
         );

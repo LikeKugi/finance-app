@@ -14,6 +14,7 @@ use super::quick_forms::QuickTransactionForm;
 use super::savings::SavingsPage;
 use super::selectable::selectable_text;
 use super::settings::{register_project_themes, SettingsPage, StartFullscreenPreference};
+use super::templates::TemplatesPage;
 use super::transactions::TransactionsPage;
 use super::transfers::TransfersPage;
 use super::update::{check_for_update, UpdateAvailabilityPreference, UpdateCheck, UpdatePrompt};
@@ -39,11 +40,12 @@ pub(crate) enum PageTab {
     Savings,
     Analysis,
     Directories,
+    Templates,
     Settings,
 }
 
 impl PageTab {
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::Home,
         Self::Expenses,
         Self::Income,
@@ -52,6 +54,7 @@ impl PageTab {
         Self::Savings,
         Self::Analysis,
         Self::Directories,
+        Self::Templates,
         Self::Settings,
     ];
 
@@ -65,6 +68,7 @@ impl PageTab {
             Self::Savings => "Накопления",
             Self::Analysis => "Анализ",
             Self::Directories => "Справочники",
+            Self::Templates => "Шаблоны",
             Self::Settings => "Настройки",
         }
     }
@@ -80,6 +84,7 @@ struct AppShell {
     transfers: Entity<TransfersPage>,
     payment_documents: Entity<PaymentDocumentsPage>,
     analysis: Entity<AnalysisPage>,
+    templates: Entity<TemplatesPage>,
     settings: Entity<SettingsPage>,
     update_prompt: Entity<UpdatePrompt>,
 }
@@ -122,6 +127,9 @@ impl AppShell {
                 .payment_documents
                 .update(cx, |page, cx| page.reload(window, cx)),
             PageTab::Analysis => self.analysis.update(cx, |page, cx| page.reload(window, cx)),
+            PageTab::Templates => self
+                .templates
+                .update(cx, |page, cx| page.reload(window, cx)),
             PageTab::Settings => {}
         }
     }
@@ -203,7 +211,7 @@ impl AppShell {
             .into_any_element()
     }
 
-    fn render_all_pages_section(&self, links: [HomeLink; 8], cx: &mut Context<Self>) -> AnyElement {
+    fn render_all_pages_section(&self, links: [HomeLink; 9], cx: &mut Context<Self>) -> AnyElement {
         let description_color = cx.theme().muted_foreground;
         let border = cx.theme().border;
         div()
@@ -367,6 +375,7 @@ impl Render for AppShell {
                 PageTab::Transfers => self.transfers.clone().into_any_element(),
                 PageTab::PaymentDocuments => self.payment_documents.clone().into_any_element(),
                 PageTab::Analysis => self.analysis.clone().into_any_element(),
+                PageTab::Templates => self.templates.clone().into_any_element(),
                 PageTab::Settings => self.settings.clone().into_any_element(),
             }));
         if fullscreen_controls_visible {
@@ -416,6 +425,7 @@ pub fn run(
                 let payment_documents =
                     cx.new(|cx| PaymentDocumentsPage::new(database.clone(), window, cx));
                 let analysis = cx.new(|cx| AnalysisPage::new(database.clone(), window, cx));
+                let templates = TemplatesPage::new(database.clone(), window, cx);
                 let settings = cx.new(|cx| {
                     SettingsPage::new(
                         database.clone(),
@@ -439,6 +449,7 @@ pub fn run(
                     transfers,
                     payment_documents,
                     analysis,
+                    templates,
                     settings,
                     update_prompt,
                 });
@@ -501,10 +512,11 @@ mod tests {
                 "Накопления",
                 "Анализ",
                 "Справочники",
+                "Шаблоны",
                 "Настройки",
             ]
         );
-        assert_eq!(PageTab::ALL.len(), 9);
+        assert_eq!(PageTab::ALL.len(), 10);
         assert_eq!(PageTab::ALL[0], PageTab::Home);
         assert_eq!(PageTab::Home.title(), "Главная");
         let mut unique = std::collections::HashSet::new();

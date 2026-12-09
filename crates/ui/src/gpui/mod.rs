@@ -16,6 +16,7 @@ mod selectable;
 mod settings;
 mod shell;
 mod support;
+mod templates;
 mod transactions;
 mod transfers;
 mod update;

@@ -3972,13 +3972,14 @@ pub fn list_operation_templates(
                        OR instr(name, ?2) > 0
                        OR instr(name, ?3) > 0
                        OR instr(name, ?4) > 0
+                       OR instr(name_key, ?3) > 0
                    )
                  ORDER BY name COLLATE NOCASE, id";
-    
+
     let search_trimmed = search.trim();
     let search_lower = search_trimmed.to_lowercase();
     let search_upper = search_trimmed.to_uppercase();
-    
+
     let mut statement = connection.prepare(query)?;
     let rows = statement.query_map(
         params![
@@ -4002,25 +4003,31 @@ fn parse_template_row(row: &rusqlite::Row) -> rusqlite::Result<OperationTemplate
         "expense" => TransactionKind::Expense,
         _ => return Err(rusqlite::Error::InvalidQuery),
     };
-    
+
     let operation_date_str: Option<String> = row.get(3)?;
     let operation_date = operation_date_str
         .as_deref()
         .map(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d"))
         .transpose()
         .map_err(|_| rusqlite::Error::InvalidQuery)?;
-    
+
     let amount_str: Option<String> = row.get(4)?;
-    let amount = amount_str.as_deref().map(Decimal::from_str).transpose()
+    let amount = amount_str
+        .as_deref()
+        .map(Decimal::from_str)
+        .transpose()
         .map_err(|_| rusqlite::Error::InvalidQuery)?;
-    
+
     let currency_str: Option<String> = row.get(5)?;
-    let currency = currency_str.as_deref().map(Currency::from_str).transpose()
+    let currency = currency_str
+        .as_deref()
+        .map(Currency::from_str)
+        .transpose()
         .map_err(|_| rusqlite::Error::InvalidQuery)?;
-    
+
     let affects_deposit_rate_int: Option<i64> = row.get(10)?;
     let affects_deposit_rate = affects_deposit_rate_int.map(|v| v != 0);
-    
+
     Ok(OperationTemplate {
         id: row.get(0)?,
         kind,
@@ -4044,18 +4051,24 @@ pub fn save_operation_template(
     details: &OperationTemplateDetails,
 ) -> Result<i64, DbError> {
     details.validate()?;
-    
+
     let name_key = details.name.trim().to_lowercase();
     let kind_str = match details.kind {
         TransactionKind::Income => "income",
         TransactionKind::Expense => "expense",
     };
-    
-    let date_str = details.operation_date.map(|d| d.format("%Y-%m-%d").to_string());
+
+    let date_str = details
+        .operation_date
+        .map(|d| d.format("%Y-%m-%d").to_string());
     let amount_str = details.amount.map(|a| a.to_string());
     let currency_str = details.currency.map(|c| c.code().to_string());
-    let comment_str = details.comment.as_deref().filter(|s| !s.trim().is_empty()).map(|s| s.to_string());
-    
+    let comment_str = details
+        .comment
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.to_string());
+
     match id {
         None => {
             connection.execute(
@@ -4121,10 +4134,10 @@ mod tests {
     use chrono::NaiveDate;
     use finance_core::{
         summarize_analysis, AnalysisSlice, AnalysisSliceQuery, Category, Currency,
-        CurrencyDefinition, DomainError, ExpensePlace, InterestDestination, PaymentCardType,
-        PaymentDocumentDetails, PaymentDocumentFilter, PaymentSystem, PriceFilter,
-        RegularExpenseFilter, SavingsDetails, SavingsTerm, TransactionKind, TransferDetails,
-        TransferEndpoint, TransferOperationType,
+        CurrencyDefinition, DomainError, ExpensePlace, InterestDestination,
+        OperationTemplateDetails, PaymentCardType, PaymentDocumentDetails, PaymentDocumentFilter,
+        PaymentSystem, PriceFilter, RegularExpenseFilter, SavingsDetails, SavingsTerm,
+        TransactionKind, TransferDetails, TransferEndpoint, TransferOperationType,
     };
     use rusqlite::{params, Connection, OpenFlags};
     use rust_decimal::Decimal;
@@ -4134,17 +4147,19 @@ mod tests {
 
     use super::{
         add_currency, delete_bank, delete_category, delete_currency, delete_expense_place,
-        delete_payment_document, delete_price, delete_savings, delete_transfer,
-        export_database_backup_from_path, get_app_setting, has_pending_database_import, initialize,
-        list_categories, list_currencies, list_expense_places, list_payment_documents,
+        delete_operation_template, delete_payment_document, delete_price, delete_savings,
+        delete_transfer, export_database_backup_from_path, get_app_setting,
+        has_pending_database_import, initialize, list_categories, list_currencies,
+        list_expense_places, list_operation_templates, list_payment_documents,
         list_payment_documents_filtered, list_price_names, list_prices, list_savings,
         list_savings_filtered, list_transaction_amounts, list_transaction_comments,
         list_transactions, list_transactions_filtered, list_transactions_filtered_by_place,
         list_transactions_filtered_by_regular, list_transfers_filtered, load_analysis_slice_report,
         load_analysis_transactions, load_analysis_transactions_by_category,
         load_dated_analysis_transactions_by_category, restore_pending_database_import, save_bank,
-        save_category, save_expense_place, save_next_payment, save_payment_document, save_price,
-        save_savings, save_savings_interest_accrual, save_transaction, save_transaction_with_card,
+        save_category, save_expense_place, save_next_payment, save_operation_template,
+        save_payment_document, save_price, save_savings, save_savings_interest_accrual,
+        save_transaction, save_transaction_with_card,
         save_transaction_with_card_and_rate_effect_and_place, save_transfer, set_app_setting,
         set_currency_exchange_rate, set_primary_currency, stage_database_import, CategorySeed,
         DbError, NextPaymentExpense, SavingsInterestIncome, SavingsInterestIncomeRecipient,
@@ -5049,7 +5064,7 @@ mod tests {
                 entry
                     .file_name()
                     .to_string_lossy()
-                    .starts_with("data.before-migration-v16-")
+                    .starts_with("data.before-migration-v17-")
             })
             .count()
     }
@@ -5454,7 +5469,7 @@ mod tests {
                     entry
                         .file_name()
                         .to_string_lossy()
-                        .starts_with("data.before-migration-v16-")
+                        .starts_with("data.before-migration-v17-")
                 })
                 .expect("upgrade should create a backup")
                 .path();
@@ -5814,7 +5829,7 @@ mod tests {
                 entry
                     .file_name()
                     .to_string_lossy()
-                    .starts_with("data.before-migration-v16-")
+                    .starts_with("data.before-migration-v17-")
             })
             .map(|entry| Connection::open(entry.path()).unwrap())
             .map(|backup| {
@@ -6045,7 +6060,7 @@ mod tests {
                 entry
                     .file_name()
                     .to_string_lossy()
-                    .starts_with("data.before-migration-v16-")
+                    .starts_with("data.before-migration-v17-")
             })
             .expect("upgrade from V14 should create a backup")
             .path();
@@ -8195,7 +8210,7 @@ mod tests {
                 entry
                     .file_name()
                     .to_string_lossy()
-                    .contains("before-migration-v16")
+                    .contains("before-migration-v17")
             })
             .count();
 
@@ -8466,7 +8481,7 @@ mod tests {
                 entry
                     .file_name()
                     .to_string_lossy()
-                    .starts_with("data.before-migration-v16-")
+                    .starts_with("data.before-migration-v17-")
             })
             .expect("upgrade from V4 should create a backup")
             .path();
@@ -10797,5 +10812,91 @@ mod tests {
         eprintln!("100000 rows: {elapsed:?}");
         assert_eq!(report.totals[0].transaction_count, 100_016);
         assert!(elapsed.as_secs_f64() < 1.0, "report took {elapsed:?}");
+    }
+    #[test]
+    fn operation_templates_crud_preserves_optional_values_and_search() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = initialize(&directory.path().join("data.db")).unwrap();
+        let category_id = save_category(
+            &database,
+            TransactionKind::Expense,
+            None,
+            "Продукты",
+            None,
+            false,
+            None,
+        )
+        .unwrap();
+        let place_id = save_expense_place(&database, None, "Дикси", Some("у дома")).unwrap();
+        let details = OperationTemplateDetails {
+            kind: TransactionKind::Expense,
+            name: "Дикси".to_owned(),
+            operation_date: NaiveDate::from_ymd_opt(2026, 12, 9),
+            amount: Some(Decimal::from_str("1500.50").unwrap()),
+            currency: Some(Currency::Rub),
+            income_category_id: None,
+            expense_category_id: Some(category_id),
+            payment_document_id: None,
+            expense_place_id: Some(place_id),
+            affects_deposit_rate: Some(false),
+            comment: Some("Продукты рядом с домом".to_owned()),
+        };
+
+        let id = save_operation_template(&database, None, &details).unwrap();
+        let rows =
+            list_operation_templates(&database, Some(TransactionKind::Expense), "дикс").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, id);
+        assert_eq!(rows[0].amount, Some(Decimal::from_str("1500.50").unwrap()));
+        assert_eq!(rows[0].currency, Some(Currency::Rub));
+        assert_eq!(rows[0].expense_category_id, Some(category_id));
+        assert_eq!(rows[0].expense_place_id, Some(place_id));
+        assert_eq!(rows[0].affects_deposit_rate, Some(false));
+
+        let mut updated = details.clone();
+        updated.name = "Дикси рядом".to_owned();
+        updated.amount = None;
+        updated.comment = None;
+        save_operation_template(&database, Some(id), &updated).unwrap();
+
+        let rows = list_operation_templates(&database, None, "").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "Дикси рядом");
+        assert_eq!(rows[0].amount, None);
+        assert_eq!(rows[0].comment, None);
+        assert_eq!(rows[0].expense_place_id, Some(place_id));
+
+        delete_operation_template(&database, id).unwrap();
+        assert!(list_operation_templates(&database, None, "")
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn operation_templates_reject_missing_values_and_kind_mismatch() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = initialize(&directory.path().join("data.db")).unwrap();
+        let empty = OperationTemplateDetails {
+            kind: TransactionKind::Expense,
+            name: "Пустой".to_owned(),
+            operation_date: None,
+            amount: None,
+            currency: None,
+            income_category_id: None,
+            expense_category_id: None,
+            payment_document_id: None,
+            expense_place_id: None,
+            affects_deposit_rate: None,
+            comment: None,
+        };
+        let mut mismatched = empty.clone();
+        mismatched.name = "Несовместимый".to_owned();
+        mismatched.income_category_id = Some(1);
+
+        assert!(save_operation_template(&database, None, &empty).is_err());
+        assert!(save_operation_template(&database, None, &mismatched).is_err());
+        assert!(list_operation_templates(&database, None, "")
+            .unwrap()
+            .is_empty());
     }
 }

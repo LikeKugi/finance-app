@@ -128,6 +128,14 @@ Shared compact DatePicker controls retain previous/next-month arrow navigation a
 - Currency and place selections reload immediately, as on Income. Empty search and `Все валюты` / `Все места` mean that the condition is not applied.
 - `Сбросить фильтры` clears every filter, returns the period selector to `Весь период`, and reloads the full list. It is disabled when no filter is active.
 
+### Templates
+
+- Filters are `Поиск` and `Вид` (`Все`, `Расходы`, `Доходы`). Search and kind edits stay pending until `Применить`; `Сбросить фильтры` clears both and reloads the unfiltered list. The page has no period filter and no financial totals because templates are not operations.
+- The table columns are `Название`, `Вид`, `Категория`, `Сумма / Валюта`, `Карта / Место покупки`, and `Действия`. Amount and currency are shown independently, and a missing value is shown as `—`, never as zero. Category paths and full card labels are available in tooltips. Actions are `Изменить` and `Удалить`; deletion asks «Удалить шаблон “…”? Уже сохранённые операции не изменятся».
+- An empty unfiltered page shows «Шаблонов пока нет» and a create button; an empty filtered result shows «Нет шаблонов по этому запросу» and a reset action. Database read errors are shown separately with `Повторить`.
+- The create/edit dialog starts with no date, amount, currency, category, card, place, or comment defaults. It requires a name and at least one operation value; amount expressions use the transaction-form parser. Changing the kind on a new template clears kind-specific values; the kind is fixed when editing. Expense-only fields and income card restrictions are enforced at save time.
+
+
 ## Shared Header Pattern for Pages and Sections
 
 Use the same header layout on every page and section:
