@@ -332,40 +332,66 @@ fn template_labels(templates: &[OperationTemplate]) -> Vec<String> {
         .collect()
 }
 
-/// Значения формы, которые подставляет шаблон дохода.
+/// Значения формы, которые подставляет шаблон дохода или расхода.
 ///
-/// Неактивная категория и карта, не подходящая по валюте или типу, не
-/// подставляются: форма не должна незаметно получить недопустимое значение.
-/// Отсутствующее в шаблоне поле тоже не меняет форму.
+/// Неактивная категория, несуществующее место покупки и карта, не подходящая
+/// по валюте или типу, не подставляются: форма не должна незаметно получить
+/// недопустимое значение. Отсутствующее в шаблоне поле тоже не меняет форму.
 struct TemplateValues {
     date: Option<NaiveDate>,
     amount: Option<String>,
     comment: Option<String>,
     currency: Option<Currency>,
     category_id: Option<i64>,
+    expense_place_id: Option<i64>,
     card_id: Option<i64>,
     replace_card: bool,
+    rate_effect: Option<bool>,
 }
 
 fn template_values(
     template: &OperationTemplate,
     categories: &[Category],
     cards: &[PaymentDocument],
+    places: &[ExpensePlace],
+    form_currency: Option<Currency>,
 ) -> TemplateValues {
-    let category_id = template.income_category_id.filter(|id| {
+    let category_id = match template.kind {
+        TransactionKind::Income => template.income_category_id,
+        TransactionKind::Expense => template.expense_category_id,
+    }
+    .filter(|id| {
         categories
             .iter()
             .any(|category| category.id == *id && category.is_active)
     });
-    let card_id = template.payment_document_id.filter(|id| {
-        cards.iter().any(|card| {
-            card.id == *id
-                && card.card_type == PaymentCardType::Debit
-                && template
-                    .currency
-                    .is_none_or(|currency| card.currency == Some(currency))
+    let effective_currency = template.currency.or(form_currency);
+    let card = template.payment_document_id.and_then(|id| {
+        cards.iter().find(|card| {
+            card.id == id
+                && (template.kind == TransactionKind::Expense
+                    || card.card_type == PaymentCardType::Debit)
+                && effective_currency.is_none_or(|currency| card.currency == Some(currency))
         })
     });
+    let expense_place_id = if template.kind == TransactionKind::Expense {
+        template
+            .expense_place_id
+            .filter(|id| places.iter().any(|place| place.id == *id))
+    } else {
+        None
+    };
+    let rate_effect = if template.kind == TransactionKind::Expense {
+        template.affects_deposit_rate.and_then(|enabled| {
+            if enabled {
+                card.filter(|card| card.affects_deposit_rate).map(|_| true)
+            } else {
+                Some(false)
+            }
+        })
+    } else {
+        None
+    };
     TemplateValues {
         date: template.operation_date,
         amount: template.amount.map(|amount| amount.to_string()),
@@ -375,8 +401,10 @@ fn template_values(
             .filter(|comment| !comment.trim().is_empty()),
         currency: template.currency,
         category_id,
-        card_id,
+        expense_place_id,
+        card_id: card.map(|card| card.id),
         replace_card: template.currency.is_some() || template.payment_document_id.is_some(),
+        rate_effect,
     }
 }
 
@@ -1078,17 +1106,11 @@ impl TransactionsPage {
                 return false;
             }
         }
-        if self.kind == TransactionKind::Income {
-            match finance_db::list_operation_templates(
-                &self.database,
-                Some(TransactionKind::Income),
-                "",
-            ) {
-                Ok(templates) => self.form_templates = templates,
-                Err(error) => {
-                    self.error(error.to_string(), cx);
-                    return false;
-                }
+        match finance_db::list_operation_templates(&self.database, Some(self.kind), "") {
+            Ok(templates) => self.form_templates = templates,
+            Err(error) => {
+                self.error(error.to_string(), cx);
+                return false;
             }
         }
         true
@@ -1275,6 +1297,7 @@ impl TransactionsPage {
                     let Some(form) = this.form.as_ref() else {
                         return;
                     };
+                    let form_currency = form.currency;
                     let Some(row) = form
                         .template_select
                         .read(cx)
@@ -1287,7 +1310,13 @@ impl TransactionsPage {
                     let Some(template) = this.form_templates.get(row).cloned() else {
                         return;
                     };
-                    let values = template_values(&template, &this.categories, &this.cards);
+                    let values = template_values(
+                        &template,
+                        &this.categories,
+                        &this.cards,
+                        &this.expense_places,
+                        form_currency,
+                    );
                     if let Some(date) = values.date {
                         form.date.update(cx, |state, cx| {
                             state.set_date(Date::Single(Some(date)), window, cx)
@@ -1323,12 +1352,18 @@ impl TransactionsPage {
                         if let Some(category_id) = values.category_id {
                             form.category_id = Some(category_id);
                         }
+                        if let Some(place_id) = values.expense_place_id {
+                            form.expense_place_id = Some(place_id);
+                        }
                         if values.replace_card {
                             form.card_id = values.card_id;
                         }
-                        form.affects_deposit_rate = false;
+                        if let Some(rate_effect) = values.rate_effect {
+                            form.affects_deposit_rate = rate_effect;
+                        }
                     }
                     this.rebuild_category_select(window, cx);
+                    this.rebuild_expense_place_select(window, cx);
                     this.rebuild_card_select(window, cx);
                     cx.notify();
                 },
@@ -1485,6 +1520,20 @@ impl TransactionsPage {
                 window,
                 cx,
             );
+        });
+    }
+
+    fn rebuild_expense_place_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.form.as_mut() else {
+            return;
+        };
+        let selected = form
+            .expense_place_ids
+            .iter()
+            .position(|id| *id == form.expense_place_id)
+            .unwrap_or(0);
+        form.expense_place_select.update(cx, |state, cx| {
+            state.set_selected_index(Some(IndexPath::default().row(selected)), window, cx);
         });
     }
 
@@ -1881,17 +1930,14 @@ impl TransactionsPage {
             .flex()
             .flex_col()
             .gap_3()
-            .when(
-                kind == TransactionKind::Income && form.id.is_none(),
-                |form_fields| {
-                    form_fields.child(cell(field(
-                        TEMPLATE_LABEL,
-                        Select::new(&form.template_select)
-                            .placeholder(TEMPLATE_NOT_SET_LABEL)
-                            .into_any_element(),
-                    )))
-                },
-            )
+            .when(form.id.is_none(), |form_fields| {
+                form_fields.child(cell(field(
+                    TEMPLATE_LABEL,
+                    Select::new(&form.template_select)
+                        .placeholder(TEMPLATE_NOT_SET_LABEL)
+                        .into_any_element(),
+                )))
+            })
             .child(
                 div()
                     .flex()
@@ -2825,7 +2871,7 @@ mod tests {
     use crate::gpui::helpers::card_label;
     use chrono::NaiveDate;
     use finance_core::{
-        Category, Currency, FinancialTransaction, OperationTemplate, PaymentCardType,
+        Category, Currency, ExpensePlace, FinancialTransaction, OperationTemplate, PaymentCardType,
         PaymentDocument, PaymentDocumentFilter, PaymentSystem, RegularExpenseFilter,
         TransactionKind,
     };
@@ -3353,13 +3399,42 @@ mod tests {
         }
     }
 
+    fn expense_place(id: i64, name: &str) -> ExpensePlace {
+        ExpensePlace {
+            id,
+            name: name.to_owned(),
+            comment: None,
+        }
+    }
+
+    fn expense_template(name: &str) -> OperationTemplate {
+        OperationTemplate {
+            id: 2,
+            kind: TransactionKind::Expense,
+            name: name.to_owned(),
+            operation_date: None,
+            amount: None,
+            currency: None,
+            income_category_id: None,
+            expense_category_id: None,
+            payment_document_id: None,
+            expense_place_id: None,
+            affects_deposit_rate: None,
+            comment: None,
+        }
+    }
+
     #[test]
     fn template_labels_start_with_not_set_and_use_template_names() {
-        let templates = vec![income_template("Зарплата"), income_template("Аренда")];
+        let templates = vec![
+            income_template("Зарплата"),
+            expense_template("Продукты"),
+            income_template("Аренда"),
+        ];
 
         assert_eq!(
             template_labels(&templates),
-            [TEMPLATE_NOT_SET_LABEL, "Зарплата", "Аренда"]
+            [TEMPLATE_NOT_SET_LABEL, "Зарплата", "Продукты", "Аренда"]
         );
         assert_eq!(template_labels(&[]), [TEMPLATE_NOT_SET_LABEL]);
     }
@@ -3370,7 +3445,7 @@ mod tests {
         template.income_category_id = Some(2);
         template.comment = Some("Основная работа".to_owned());
 
-        let values = template_values(&template, &[income_category(2, true)], &[]);
+        let values = template_values(&template, &[income_category(2, true)], &[], &[], None);
 
         assert_eq!(values.date, None);
         assert_eq!(values.amount, None);
@@ -3395,7 +3470,7 @@ mod tests {
             payment_document(8, None, PaymentCardType::Debit, Some(Currency::Usd)),
         ];
 
-        let values = template_values(&template, &[income_category(3, false)], &cards);
+        let values = template_values(&template, &[income_category(3, false)], &cards, &[], None);
 
         assert_eq!(values.date, NaiveDate::from_ymd_opt(2026, 12, 9));
         assert_eq!(values.amount.as_deref(), Some("500"));
@@ -3418,9 +3493,125 @@ mod tests {
             Some(Currency::Rub),
         )];
 
-        let values = template_values(&template, &[], &cards);
+        let values = template_values(&template, &[], &cards, &[], None);
 
         assert_eq!(values.card_id, Some(7));
         assert!(values.replace_card);
+    }
+
+    fn expense_category(id: i64, is_active: bool) -> Category {
+        Category {
+            id,
+            name: "Продукты".to_owned(),
+            parent_id: None,
+            is_active,
+            is_regular: None,
+        }
+    }
+
+    #[test]
+    fn template_values_apply_expense_category_place_and_rate_fields() {
+        let mut template = expense_template("Продукты");
+        template.operation_date = NaiveDate::from_ymd_opt(2026, 12, 9);
+        template.amount = Some(Decimal::from(350));
+        template.currency = Some(Currency::Rub);
+        template.expense_category_id = Some(5);
+        template.expense_place_id = Some(9);
+        template.payment_document_id = Some(7);
+        template.affects_deposit_rate = Some(true);
+        template.comment = Some("Недельные покупки".to_owned());
+        let mut card = payment_document(7, None, PaymentCardType::Debit, Some(Currency::Rub));
+        card.affects_deposit_rate = true;
+
+        let values = template_values(
+            &template,
+            &[expense_category(5, true)],
+            &[card],
+            &[expense_place(9, "Магазин")],
+            Some(Currency::Usd),
+        );
+
+        assert_eq!(values.date, NaiveDate::from_ymd_opt(2026, 12, 9));
+        assert_eq!(values.amount.as_deref(), Some("350"));
+        assert_eq!(values.currency, Some(Currency::Rub));
+        assert_eq!(values.category_id, Some(5));
+        assert_eq!(values.expense_place_id, Some(9));
+        assert_eq!(values.card_id, Some(7));
+        assert_eq!(values.rate_effect, Some(true));
+        assert_eq!(values.comment.as_deref(), Some("Недельные покупки"));
+    }
+
+    #[test]
+    fn template_values_expense_accepts_credit_card_without_confirming_rate() {
+        let mut template = expense_template("Кафе");
+        template.currency = Some(Currency::Rub);
+        template.payment_document_id = Some(8);
+        template.affects_deposit_rate = Some(true);
+        let card = payment_document(8, None, PaymentCardType::Credit, Some(Currency::Rub));
+
+        let values = template_values(&template, &[], &[card], &[], None);
+
+        assert_eq!(values.card_id, Some(8));
+        assert_eq!(values.rate_effect, None);
+    }
+
+    #[test]
+    fn template_values_expense_can_clear_rate_effect() {
+        let mut template = expense_template("Наличные");
+        template.affects_deposit_rate = Some(false);
+
+        let values = template_values(&template, &[], &[], &[], None);
+
+        assert_eq!(values.rate_effect, Some(false));
+    }
+
+    #[test]
+    fn template_values_ignore_invalid_expense_values() {
+        let mut template = expense_template("Старое");
+        template.expense_category_id = Some(5);
+        template.expense_place_id = Some(99);
+        template.currency = Some(Currency::Rub);
+        template.payment_document_id = Some(7);
+        template.affects_deposit_rate = Some(true);
+        let cards = vec![payment_document(
+            7,
+            None,
+            PaymentCardType::Debit,
+            Some(Currency::Usd),
+        )];
+
+        let values = template_values(
+            &template,
+            &[expense_category(5, false)],
+            &cards,
+            &[expense_place(9, "Магазин")],
+            None,
+        );
+
+        assert_eq!(values.category_id, None);
+        assert_eq!(values.expense_place_id, None);
+        assert_eq!(values.card_id, None);
+        assert_eq!(values.rate_effect, None);
+        assert!(values.replace_card);
+    }
+
+    #[test]
+    fn income_template_does_not_fill_expense_only_fields() {
+        let mut template = income_template("Зарплата");
+        template.expense_category_id = Some(5);
+        template.expense_place_id = Some(9);
+        template.affects_deposit_rate = Some(true);
+
+        let values = template_values(
+            &template,
+            &[expense_category(5, true)],
+            &[],
+            &[expense_place(9, "Магазин")],
+            None,
+        );
+
+        assert_eq!(values.category_id, None);
+        assert_eq!(values.expense_place_id, None);
+        assert_eq!(values.rate_effect, None);
     }
 }
