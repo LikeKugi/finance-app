@@ -1556,6 +1556,8 @@ impl TemplatesPage {
             alert
                 .title("Подтверждение удаления")
                 .description(description)
+                .ok_text("Удалить")
+                .cancel_text("Отмена")
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
                     this.update(cx, |page, cx| {
