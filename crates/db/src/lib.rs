@@ -10,10 +10,11 @@ use finance_core::{
     validate_exchange_rate, AnalysisSlice, AnalysisSliceItem, AnalysisSliceQuery,
     AnalysisSliceReport, AnalysisTransaction, Bank, Category, Currency, CurrencyDefinition,
     DatedAnalysisTransaction, ExpensePlace, FinancialTransaction, InterestDestination,
-    LinkedSavingsAccount, PaymentCardType, PaymentDocument, PaymentDocumentDetails,
-    PaymentDocumentFilter, PaymentSystem, RegularExpenseFilter, SavingsAccount, SavingsDetails,
-    SavingsTerm, TransactionAmount, TransactionKind, TransferDetails, TransferEndpoint,
-    TransferOperationType, TransferRecord, ANALYSIS_UNSPECIFIED_GROUP_ID,
+    LinkedSavingsAccount, OperationTemplate, OperationTemplateDetails, PaymentCardType,
+    PaymentDocument, PaymentDocumentDetails, PaymentDocumentFilter, PaymentSystem,
+    RegularExpenseFilter, SavingsAccount, SavingsDetails, SavingsTerm, TransactionAmount,
+    TransactionKind, TransferDetails, TransferEndpoint, TransferOperationType, TransferRecord,
+    ANALYSIS_UNSPECIFIED_GROUP_ID,
 };
 use rusqlite::backup::Backup;
 use rusqlite::{
@@ -86,6 +87,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 16,
         sql: include_str!("../migrations/V16__expense_categories_regular.sql"),
+    },
+    Migration {
+        version: 17,
+        sql: include_str!("../migrations/V17__operation_templates.sql"),
     },
 ];
 
@@ -3949,6 +3954,166 @@ pub fn list_transfers_filtered(
         parse_transfer_row,
     )?;
     rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+}
+
+/// List all operation templates filtered by kind and search term.
+pub fn list_operation_templates(
+    connection: &Connection,
+    kind: Option<TransactionKind>,
+    search: &str,
+) -> Result<Vec<OperationTemplate>, DbError> {
+    let query = "SELECT id, kind, name, operation_date, amount, currency,
+                        income_category_id, expense_category_id, payment_document_id,
+                        expense_place_id, affects_deposit_rate, comment
+                 FROM operation_templates
+                 WHERE (?1 IS NULL OR kind = ?1)
+                   AND (
+                       ?2 IS NULL
+                       OR instr(name, ?2) > 0
+                       OR instr(name, ?3) > 0
+                       OR instr(name, ?4) > 0
+                   )
+                 ORDER BY name COLLATE NOCASE, id";
+    
+    let search_trimmed = search.trim();
+    let search_lower = search_trimmed.to_lowercase();
+    let search_upper = search_trimmed.to_uppercase();
+    
+    let mut statement = connection.prepare(query)?;
+    let rows = statement.query_map(
+        params![
+            kind.map(|k| match k {
+                TransactionKind::Income => "income",
+                TransactionKind::Expense => "expense",
+            }),
+            (!search_trimmed.is_empty()).then_some(search_trimmed),
+            (!search_lower.is_empty()).then_some(search_lower.as_str()),
+            (!search_upper.is_empty()).then_some(search_upper.as_str()),
+        ],
+        parse_template_row,
+    )?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+}
+
+fn parse_template_row(row: &rusqlite::Row) -> rusqlite::Result<OperationTemplate> {
+    let kind_str: String = row.get(1)?;
+    let kind = match kind_str.as_str() {
+        "income" => TransactionKind::Income,
+        "expense" => TransactionKind::Expense,
+        _ => return Err(rusqlite::Error::InvalidQuery),
+    };
+    
+    let operation_date_str: Option<String> = row.get(3)?;
+    let operation_date = operation_date_str
+        .as_deref()
+        .map(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d"))
+        .transpose()
+        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+    
+    let amount_str: Option<String> = row.get(4)?;
+    let amount = amount_str.as_deref().map(Decimal::from_str).transpose()
+        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+    
+    let currency_str: Option<String> = row.get(5)?;
+    let currency = currency_str.as_deref().map(Currency::from_str).transpose()
+        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+    
+    let affects_deposit_rate_int: Option<i64> = row.get(10)?;
+    let affects_deposit_rate = affects_deposit_rate_int.map(|v| v != 0);
+    
+    Ok(OperationTemplate {
+        id: row.get(0)?,
+        kind,
+        name: row.get(2)?,
+        operation_date,
+        amount,
+        currency,
+        income_category_id: row.get(6)?,
+        expense_category_id: row.get(7)?,
+        payment_document_id: row.get(8)?,
+        expense_place_id: row.get(9)?,
+        affects_deposit_rate,
+        comment: row.get(11)?,
+    })
+}
+
+/// Save or update an operation template. Returns the template ID.
+pub fn save_operation_template(
+    connection: &Connection,
+    id: Option<i64>,
+    details: &OperationTemplateDetails,
+) -> Result<i64, DbError> {
+    details.validate()?;
+    
+    let name_key = details.name.trim().to_lowercase();
+    let kind_str = match details.kind {
+        TransactionKind::Income => "income",
+        TransactionKind::Expense => "expense",
+    };
+    
+    let date_str = details.operation_date.map(|d| d.format("%Y-%m-%d").to_string());
+    let amount_str = details.amount.map(|a| a.to_string());
+    let currency_str = details.currency.map(|c| c.code().to_string());
+    let comment_str = details.comment.as_deref().filter(|s| !s.trim().is_empty()).map(|s| s.to_string());
+    
+    match id {
+        None => {
+            connection.execute(
+                "INSERT INTO operation_templates (
+                    kind, name, name_key, operation_date, amount, currency,
+                    income_category_id, expense_category_id, payment_document_id,
+                    expense_place_id, affects_deposit_rate, comment
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    kind_str,
+                    details.name.trim(),
+                    name_key,
+                    date_str,
+                    amount_str,
+                    currency_str,
+                    details.income_category_id,
+                    details.expense_category_id,
+                    details.payment_document_id,
+                    details.expense_place_id,
+                    details.affects_deposit_rate.map(|b| if b { 1 } else { 0 }),
+                    comment_str,
+                ],
+            )?;
+            Ok(connection.last_insert_rowid())
+        }
+        Some(existing_id) => {
+            connection.execute(
+                "UPDATE operation_templates SET
+                    kind = ?1, name = ?2, name_key = ?3, operation_date = ?4, amount = ?5,
+                    currency = ?6, income_category_id = ?7, expense_category_id = ?8,
+                    payment_document_id = ?9, expense_place_id = ?10,
+                    affects_deposit_rate = ?11, comment = ?12
+                WHERE id = ?13",
+                params![
+                    kind_str,
+                    details.name.trim(),
+                    name_key,
+                    date_str,
+                    amount_str,
+                    currency_str,
+                    details.income_category_id,
+                    details.expense_category_id,
+                    details.payment_document_id,
+                    details.expense_place_id,
+                    details.affects_deposit_rate.map(|b| if b { 1 } else { 0 }),
+                    comment_str,
+                    existing_id,
+                ],
+            )?;
+            Ok(existing_id)
+        }
+    }
+}
+
+/// Delete an operation template by ID.
+pub fn delete_operation_template(connection: &Connection, id: i64) -> Result<(), DbError> {
+    connection.execute("DELETE FROM operation_templates WHERE id = ?1", params![id])?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -9663,7 +9828,7 @@ mod tests {
                     row.get(0)
                 })
                 .unwrap();
-            assert_eq!(max_version, 16);
+            assert_eq!(max_version, 17);
             assert_eq!(migration_count, MIGRATIONS.len() as i64);
             assert_eq!(migration_backup_count(directory.path()), 1);
 

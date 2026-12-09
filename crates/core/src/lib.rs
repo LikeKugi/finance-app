@@ -1461,6 +1461,8 @@ pub enum DomainError {
     ExchangeRateOverflow,
     #[error("Некорректное числовое значение")]
     InvalidDecimalFormat,
+    #[error("Название шаблона не может быть пустым")]
+    InvalidTemplateName,
     #[error("Название накопления не может быть пустым")]
     InvalidSavingsTitle,
     #[error("Сумма накопления должна быть положительным числом")]
@@ -1519,6 +1521,14 @@ pub enum DomainError {
     TransferSavingsInactive,
     #[error("Комментарий перевода слишком длинный")]
     InvalidTransferComment,
+    #[error("Шаблон должен содержать хотя бы одно значение для подстановки")]
+    InvalidOperationTemplate,
+    #[error("Категория не соответствует виду операции шаблона")]
+    InvalidTemplateKindCategoryMismatch,
+    #[error("Место покупки можно указать только в шаблоне расхода")]
+    InvalidTemplateKindExpensePlace,
+    #[error("Влияние на ставку можно указать только в шаблоне расхода")]
+    InvalidTemplateKindAffectsDepositRate,
 }
 
 #[expect(
@@ -2663,4 +2673,97 @@ mod tests {
         assert!(!RegularExpenseFilter::NotRegular.matches(true));
         assert!(RegularExpenseFilter::NotRegular.matches(false));
     }
+}
+
+/// Шаблон операции для быстрого заполнения формы дохода или расхода.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperationTemplate {
+    pub id: i64,
+    pub kind: TransactionKind,
+    pub name: String,
+    pub operation_date: Option<NaiveDate>,
+    pub amount: Option<Decimal>,
+    pub currency: Option<Currency>,
+    pub income_category_id: Option<i64>,
+    pub expense_category_id: Option<i64>,
+    pub payment_document_id: Option<i64>,
+    pub expense_place_id: Option<i64>,
+    pub affects_deposit_rate: Option<bool>,
+    pub comment: Option<String>,
+}
+
+/// Данные для создания нового шаблона (валидируемые).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperationTemplateDetails {
+    pub kind: TransactionKind,
+    pub name: String,
+    pub operation_date: Option<NaiveDate>,
+    pub amount: Option<Decimal>,
+    pub currency: Option<Currency>,
+    pub income_category_id: Option<i64>,
+    pub expense_category_id: Option<i64>,
+    pub payment_document_id: Option<i64>,
+    pub expense_place_id: Option<i64>,
+    pub affects_deposit_rate: Option<bool>,
+    pub comment: Option<String>,
+}
+
+impl OperationTemplateDetails {
+    pub fn validate(&self) -> Result<(), DomainError> {
+        validate_operation_template(self)
+    }
+}
+
+/// Валидация шаблона операции: название обязательно, нужна хотя бы одна операция.
+fn validate_operation_template(details: &OperationTemplateDetails) -> Result<(), DomainError> {
+    if details.name.trim().is_empty() {
+        return Err(DomainError::InvalidTemplateName);
+    }
+
+    // Проверяем наличие хотя бы одного значения для подстановки
+    let has_any_value = details.operation_date.is_some()
+        || details.amount.is_some()
+        || details.currency.is_some()
+        || details.income_category_id.is_some()
+        || details.expense_category_id.is_some()
+        || details.payment_document_id.is_some()
+        || details.expense_place_id.is_some()
+        || details.affects_deposit_rate.is_some()
+        || details.comment.as_deref().is_some_and(|s| !s.trim().is_empty());
+
+    if !has_any_value {
+        return Err(DomainError::InvalidOperationTemplate);
+    }
+
+    // Проверяем соответствие вид-категория
+    match details.kind {
+        TransactionKind::Income => {
+            if details.expense_category_id.is_some() {
+                return Err(DomainError::InvalidTemplateKindCategoryMismatch);
+            }
+            if details.expense_place_id.is_some() {
+                return Err(DomainError::InvalidTemplateKindExpensePlace);
+            }
+            if details.affects_deposit_rate.is_some() {
+                return Err(DomainError::InvalidTemplateKindAffectsDepositRate);
+            }
+        }
+        TransactionKind::Expense => {
+            if details.income_category_id.is_some() {
+                return Err(DomainError::InvalidTemplateKindCategoryMismatch);
+            }
+        }
+    }
+
+    // Проверяем сумму если указана
+    if let Some(amount) = details.amount {
+        if amount <= Decimal::ZERO {
+            return Err(DomainError::InvalidAmount);
+        }
+        if amount.scale() > 12 {
+            return Err(DomainError::InvalidPricePrecision);
+        }
+    }
+
+    Ok(())
 }
