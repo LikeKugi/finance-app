@@ -301,17 +301,6 @@ fn currency_options(
     (items, values)
 }
 
-fn card_option_label(card: &PaymentDocument) -> String {
-    card.name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map_or_else(
-            || format!("{} — {}", card.bank_name, card.payment_system.code()),
-            str::to_owned,
-        )
-}
-
 fn card_options(
     cards: &[PaymentDocument],
     kind: TransactionKind,
@@ -335,9 +324,9 @@ fn card_options(
             }
         }
     }
-    available.sort_by_key(|card| card_option_label(card));
+    available.sort_by_key(|card| card_label(card));
     for card in available {
-        let mut label = card_option_label(card);
+        let mut label = card_label(card);
         if selected_id == Some(card.id)
             && kind == TransactionKind::Income
             && card.card_type != PaymentCardType::Debit
@@ -500,7 +489,7 @@ fn endpoint_label(
     let card = template
         .payment_document_id
         .and_then(|id| cards.iter().find(|card| card.id == id))
-        .map(card_option_label);
+        .map(card_label);
     let place = template
         .expense_place_id
         .and_then(|id| places.iter().find(|place| place.id == id))
@@ -1904,7 +1893,7 @@ mod tests {
     use std::str::FromStr;
 
     use super::{
-        amount_label, category_options, endpoint_label, index_for_id, sort_templates,
+        amount_label, card_options, category_options, endpoint_label, index_for_id, sort_templates,
         validate_form_values, widths_with_fixed_actions, FormValues, ACTIONS_WIDTH, DEFAULT_WIDTHS,
     };
 
@@ -2025,6 +2014,37 @@ mod tests {
             comment: None,
         }];
         assert_eq!(endpoint_label(&with_values, &[], &places), "Дикси");
+    }
+
+    #[test]
+    fn card_labels_in_select_and_table_match_common_format() {
+        let mut named = card(1, PaymentCardType::Debit, Some(Currency::Rub));
+        named.name = Some("Повседневная".to_owned());
+        named.bank_name = "Альфа-Банк".to_owned();
+        let cards = vec![named];
+        let expected = "Повседневная - Альфа-Банк - MIR (дебетовая; RUB)";
+
+        let (items, ids) = card_options(&cards, TransactionKind::Expense, None);
+        assert_eq!(ids, vec![None, Some(1)]);
+        assert_eq!(items[1].label, expected);
+
+        let mut row = template(1, "Дикси", TransactionKind::Expense, None);
+        row.payment_document_id = Some(1);
+        assert_eq!(endpoint_label(&row, &cards, &[]), expected);
+    }
+
+    #[test]
+    fn unnamed_card_labels_in_select_and_table_match_common_format() {
+        let cards = vec![card(2, PaymentCardType::Credit, None)];
+        let expected = "Банк - MIR (кредитная; валюта не указана)";
+
+        let (items, ids) = card_options(&cards, TransactionKind::Expense, None);
+        assert_eq!(ids, vec![None, Some(2)]);
+        assert_eq!(items[1].label, expected);
+
+        let mut row = template(2, "Дикси", TransactionKind::Expense, None);
+        row.payment_document_id = Some(2);
+        assert_eq!(endpoint_label(&row, &cards, &[]), expected);
     }
 
     #[test]
