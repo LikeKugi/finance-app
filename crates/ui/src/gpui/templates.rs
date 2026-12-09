@@ -1804,6 +1804,7 @@ impl Render for TemplatesPage {
             .flex()
             .flex_col()
             .gap_2()
+            .p_3()
             .child(
                 div()
                     .flex()
@@ -1816,14 +1817,30 @@ impl Render for TemplatesPage {
                             .child("Шаблоны"),
                     )
                     .child(
-                        Button::new("templates-add")
-                            .primary()
-                            .small()
-                            .icon(IconName::Plus)
-                            .label("Создать шаблон")
-                            .on_click(cx.listener(|page, _, window, cx| {
-                                page.open_form(None, window, cx);
-                            })),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Button::new("templates-add")
+                                    .primary()
+                                    .large()
+                                    .icon(IconName::Plus)
+                                    .label("Создать шаблон")
+                                    .on_click(cx.listener(|page, _, window, cx| {
+                                        page.open_form(None, window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("refresh-templates")
+                                    .secondary()
+                                    .large()
+                                    .label("Обновить")
+                                    .icon(IconName::Replace)
+                                    .on_click(cx.listener(|page, _, window, cx| {
+                                        page.reload(window, cx);
+                                    })),
+                            ),
                     ),
             )
             .child(self.render_filters(cx))
@@ -1862,7 +1879,7 @@ impl Render for TemplatesPage {
                         .child(
                             Button::new("templates-empty-add")
                                 .primary()
-                                .small()
+                                .large()
                                 .icon(IconName::Plus)
                                 .label("Создать шаблон")
                                 .on_click(move |_, window, cx| {
