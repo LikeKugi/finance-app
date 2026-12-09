@@ -134,6 +134,7 @@ Shared compact DatePicker controls retain previous/next-month arrow navigation a
 - The table columns are `Название`, `Вид`, `Категория`, `Сумма / Валюта`, `Карта / Место покупки`, and `Действия`. Amount and currency are shown independently, and a missing value is shown as `—`, never as zero. Category paths and full card labels are available in tooltips. Cards in the form selector and in the table column use the same `card_label` format as other card selectors (`Название - Банк - Система (Тип; Валюта)`; unnamed cards start with the bank). Actions are `Изменить` and `Удалить`; deletion asks «Удалить шаблон “…”? Уже сохранённые операции не изменятся».
 - An empty unfiltered page shows «Шаблонов пока нет» and a create button; an empty filtered result shows «Нет шаблонов по этому запросу» and a reset action. Database read errors are shown separately with `Повторить`.
 - The create/edit dialog starts with no date, amount, currency, category, card, place, or comment defaults. It requires a name and at least one operation value; amount expressions use the transaction-form parser. Changing the kind on a new template clears kind-specific values; the kind is fixed when editing. Expense-only fields and income card restrictions are enforced at save time.
+- The table viewport fills the available space between the filters and the footer, as on Income and Expenses. The footer explains that templates are auxiliary field sets for creating income or expenses and do not create operations or change balances.
 
 
 ## Shared Header Pattern for Pages and Sections

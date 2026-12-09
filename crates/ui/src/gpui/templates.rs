@@ -49,9 +49,7 @@ const MIN_WIDTH: f32 = 70.0;
 const MAX_WIDTH: f32 = 600.0;
 const ACTIONS_WIDTH: f32 = 170.0;
 const WIDTHS_KEY: &str = "table_columns.templates.v1";
-const VISIBLE_TABLE_ROWS: usize = 10;
-const TABLE_ROW_HEIGHT: f32 = 32.0;
-const TABLE_HEIGHT: f32 = TABLE_ROW_HEIGHT * (VISIBLE_TABLE_ROWS as f32 + 1.0);
+const FOOTER_NOTE: &str = "Шаблоны — вспомогательные наборы полей для упрощения формирования доходов и расходов. Они не создают операции и не меняют балансы.";
 
 type Choice = Entity<SelectState<Vec<TemplateItem>>>;
 
@@ -1801,6 +1799,7 @@ impl Render for TemplatesPage {
         let message = self.message.clone();
         let empty = self.templates.is_empty() && !self.has_active_filters(cx) && message.is_none();
         let this = cx.entity();
+        let muted = cx.theme().muted_foreground;
         div()
             .size_full()
             .flex()
@@ -1893,10 +1892,17 @@ impl Render for TemplatesPage {
             .when(!empty, |body| {
                 body.child(
                     div()
-                        .h(px(TABLE_HEIGHT))
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
                         .child(DataTable::new(&self.table).stripe(true).bordered(true)),
                 )
             })
+            .child(selectable_message(
+                "templates-footer-note",
+                FOOTER_NOTE,
+                muted,
+            ))
     }
 }
 
@@ -1914,6 +1920,7 @@ mod tests {
     use super::{
         amount_label, card_options, category_options, endpoint_label, index_for_id, sort_templates,
         validate_form_values, widths_with_fixed_actions, FormValues, ACTIONS_WIDTH, DEFAULT_WIDTHS,
+        FOOTER_NOTE,
     };
 
     fn category(id: i64, name: &str, parent_id: Option<i64>, is_active: bool) -> Category {
@@ -2128,5 +2135,13 @@ mod tests {
         assert_eq!(values.card_id, None);
         let date = NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
         assert_eq!(date.to_string(), "2026-12-09");
+    }
+
+    #[test]
+    fn footer_explains_that_templates_are_auxiliary() {
+        assert!(FOOTER_NOTE.contains("вспомогательные наборы полей"));
+        assert!(FOOTER_NOTE.contains("доходов и расходов"));
+        assert!(FOOTER_NOTE.contains("не создают операции"));
+        assert!(FOOTER_NOTE.contains("не меняют балансы"));
     }
 }
