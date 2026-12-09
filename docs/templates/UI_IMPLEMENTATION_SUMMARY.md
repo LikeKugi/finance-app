@@ -164,10 +164,10 @@ SQLite (operation_templates table)
 - [ ] Export templates
 
 ### Phase 4: Quick Form Integration
-- [ ] Add template selector to transaction forms
+- [x] Add a template selector to the new-income form (expense form still pending)
 - [ ] "Fill from template" button
 - [ ] Preview changes before applying
-- [ ] Handle conflicts (inactive categories, incompatible cards)
+- [x] Handle conflicts (inactive categories, incompatible cards) in the income selector
 
 ### Phase 5: Advanced Features
 - [ ] Template categories/groups
