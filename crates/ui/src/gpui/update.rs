@@ -1,7 +1,7 @@
 //! Проверка обновлений и всплывающее предложение загрузки.
 //!
-//! Проверка выполняется только по явно включённой настройке и только при
-//! запуске приложения. Сеть не используется при обычной работе с данными.
+//! Автоматическая проверка выполняется по явно включённой настройке при запуске;
+//! ручная проверка доступна независимо от неё.
 
 use std::process::Command;
 use std::time::Duration;
@@ -88,6 +88,7 @@ pub(crate) enum UpdateCheck {
 
 /// Проверяет последний релиз в фоновом потоке; ошибки не меняют данные приложения.
 pub(crate) fn check_for_update(current_version: &str) -> Result<UpdateCheck, String> {
+    tracing::info!("Начата проверка обновлений");
     let client = reqwest::blocking::Client::builder()
         .timeout(REQUEST_TIMEOUT)
         .user_agent(USER_AGENT)
@@ -101,10 +102,32 @@ pub(crate) fn check_for_update(current_version: &str) -> Result<UpdateCheck, Str
         .and_then(|response| response.error_for_status())
         .and_then(|response| response.text())
         .map_err(|error| format!("Не удалось получить данные о релизах: {error}"))?;
-    parse_release_payload(&body, current_version)
+    let result = parse_release_payload(
+        &body,
+        current_version,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    );
+    if let Ok(check) = &result {
+        match check {
+            UpdateCheck::Newer(info) => {
+                tracing::info!(version = %info.version, "Доступно обновление")
+            }
+            UpdateCheck::Current => tracing::info!("Установлена актуальная версия"),
+            UpdateCheck::Unavailable(reason) => {
+                tracing::warn!("Проверка обновлений пропущена: {reason}")
+            }
+        }
+    }
+    result
 }
 
-fn parse_release_payload(body: &str, current_version: &str) -> Result<UpdateCheck, String> {
+fn parse_release_payload(
+    body: &str,
+    current_version: &str,
+    os: &str,
+    arch: &str,
+) -> Result<UpdateCheck, String> {
     let value: serde_json::Value = serde_json::from_str(body)
         .map_err(|error| format!("Не удалось разобрать ответ GitHub: {error}"))?;
     let tag = value
@@ -135,14 +158,19 @@ fn parse_release_payload(body: &str, current_version: &str) -> Result<UpdateChec
         .and_then(serde_json::Value::as_str)
         .filter(|url| is_supported_download_url(url))
         .unwrap_or(RELEASES_PAGE_URL);
+    let expected_asset = match (os, arch) {
+        ("windows", "x86_64") => Some("finance-app.exe"),
+        ("macos", "aarch64") => Some("finance-app-macos-arm64.zip"),
+        ("macos", "x86_64") => Some("finance-app-macos-x86_64.zip"),
+        _ => None,
+    };
     let download_url = value
         .get("assets")
         .and_then(serde_json::Value::as_array)
         .and_then(|assets| {
             assets.iter().find_map(|asset| {
                 let name = asset.get("name").and_then(serde_json::Value::as_str)?;
-                let lower = name.to_ascii_lowercase();
-                if !(lower.ends_with(".exe") || lower.ends_with(".msi")) {
+                if !expected_asset.is_some_and(|expected| name.eq_ignore_ascii_case(expected)) {
                     return None;
                 }
                 asset
@@ -157,6 +185,25 @@ fn parse_release_payload(body: &str, current_version: &str) -> Result<UpdateChec
         version: latest.to_string(),
         download_url: download_url.to_owned(),
     }))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ManualUpdateState {
+    Idle,
+    Checking,
+    Current,
+    Newer(UpdateInfo),
+    Error(String),
+}
+
+impl ManualUpdateState {
+    pub(crate) fn from_result(result: Result<UpdateCheck, String>) -> Self {
+        match result {
+            Ok(UpdateCheck::Current) => Self::Current,
+            Ok(UpdateCheck::Newer(info)) => Self::Newer(info),
+            Ok(UpdateCheck::Unavailable(reason)) | Err(reason) => Self::Error(reason),
+        }
+    }
 }
 
 fn parse_version(input: &str) -> Result<Version, String> {
@@ -268,7 +315,7 @@ impl Render for UpdatePrompt {
             .child(selectable_text(
                 "update-prompt-description",
                 format!(
-                    "Версия {} новее установленной. Нажмите «Скачать», чтобы открыть страницу загрузки.",
+                "Версия {} новее установленной. Нажмите «Скачать», чтобы открыть загрузку или страницу релиза.",
                     info.version
                 ),
             ))
@@ -305,7 +352,8 @@ impl Render for UpdatePrompt {
 mod tests {
     use super::{
         browser_command, is_supported_download_url, parse_release_payload, parse_version,
-        UpdateAvailabilityPreference, UpdateCheck, RELEASES_PAGE_URL, SETTINGS_KEY,
+        ManualUpdateState, UpdateAvailabilityPreference, UpdateCheck, UpdateInfo,
+        RELEASES_PAGE_URL, SETTINGS_KEY,
     };
 
     #[test]
@@ -361,10 +409,11 @@ mod tests {
             "prerelease": false,
             "assets": [
                 {"name": "source.zip", "browser_download_url": "https://github.com/source.zip"},
-                {"name": "FinanceApp_0.2.0_x64.exe", "browser_download_url": "https://github.com/LikeKugi/finance-app/releases/download/v0.2.0/FinanceApp.exe"}
+                {"name": "finance-app.exe", "browser_download_url": "https://github.com/LikeKugi/finance-app/releases/download/v0.2.0/FinanceApp.exe"}
             ]
         }"#;
-        let check = parse_release_payload(body, "0.1.9").expect("payload should parse");
+        let check = parse_release_payload(body, "0.1.9", "windows", "x86_64")
+            .expect("payload should parse");
         assert_eq!(
             check,
             UpdateCheck::Newer(super::UpdateInfo {
@@ -384,19 +433,110 @@ mod tests {
             "assets": []
         }"#;
         assert_eq!(
-            parse_release_payload(body, "0.1.0").unwrap(),
+            parse_release_payload(body, "0.1.0", "windows", "x86_64").unwrap(),
             UpdateCheck::Current
         );
         assert_eq!(
-            parse_release_payload(body, "0.2.0").unwrap(),
+            parse_release_payload(body, "0.2.0", "windows", "x86_64").unwrap(),
             UpdateCheck::Current
         );
     }
 
     #[test]
     fn broken_payload_is_an_error() {
-        assert!(parse_release_payload("not json", "0.1.0").is_err());
-        assert!(parse_release_payload(r#"{"html_url":"https://github.com/x"}"#, "0.1.0").is_err());
+        assert!(parse_release_payload("not json", "0.1.0", "macos", "aarch64").is_err());
+        assert!(parse_release_payload(
+            r#"{"html_url":"https://github.com/x"}"#,
+            "0.1.0",
+            "macos",
+            "aarch64"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn release_assets_match_operating_system_and_architecture() {
+        let body = r#"{
+          "tag_name":"v0.2.0", "draft":false, "prerelease":false,
+          "html_url":"https://github.com/LikeKugi/finance-app/releases/tag/v0.2.0",
+          "assets":[
+            {"name":"finance-app.exe", "browser_download_url":"https://github.com/windows.exe"},
+            {"name":"finance-app-macos-arm64.zip", "browser_download_url":"https://github.com/arm.zip"},
+            {"name":"finance-app-macos-x86_64.zip", "browser_download_url":"https://github.com/intel.zip"}
+          ]
+        }"#;
+        for (os, arch, url) in [
+            ("windows", "x86_64", "https://github.com/windows.exe"),
+            ("macos", "aarch64", "https://github.com/arm.zip"),
+            ("macos", "x86_64", "https://github.com/intel.zip"),
+            (
+                "linux",
+                "x86_64",
+                "https://github.com/LikeKugi/finance-app/releases/tag/v0.2.0",
+            ),
+            (
+                "windows",
+                "aarch64",
+                "https://github.com/LikeKugi/finance-app/releases/tag/v0.2.0",
+            ),
+        ] {
+            assert_eq!(
+                parse_release_payload(body, "0.1.0", os, arch).unwrap(),
+                UpdateCheck::Newer(UpdateInfo {
+                    version: "0.2.0".to_owned(),
+                    download_url: url.to_owned(),
+                }),
+                "{os}/{arch}"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_or_untrusted_matching_asset_falls_back_to_release_page() {
+        let body = r#"{"tag_name":"v0.2.0", "html_url":"https://github.com/project/releases/tag/v0.2.0", "assets":[
+          {"name":"finance-app-macos-arm64.zip", "browser_download_url":"https://example.com/arm.zip"},
+          {"name":"finance-app.exe", "browser_download_url":"https://github.com/windows.exe"}
+        ]}"#;
+        assert_eq!(
+            parse_release_payload(body, "0.1.0", "macos", "aarch64").unwrap(),
+            UpdateCheck::Newer(UpdateInfo {
+                version: "0.2.0".to_owned(),
+                download_url: "https://github.com/project/releases/tag/v0.2.0".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn manual_check_maps_each_result_to_a_visible_state() {
+        let info = UpdateInfo {
+            version: "0.2.0".to_owned(),
+            download_url: RELEASES_PAGE_URL.to_owned(),
+        };
+        assert_eq!(
+            ManualUpdateState::from_result(Ok(UpdateCheck::Current)),
+            ManualUpdateState::Current
+        );
+        assert_eq!(
+            ManualUpdateState::from_result(Ok(UpdateCheck::Newer(info.clone()))),
+            ManualUpdateState::Newer(info)
+        );
+        assert_eq!(
+            ManualUpdateState::from_result(Err("нет сети".to_owned())),
+            ManualUpdateState::Error("нет сети".to_owned())
+        );
+        assert_eq!(
+            ManualUpdateState::from_result(Ok(UpdateCheck::Unavailable("ошибка".to_owned()))),
+            ManualUpdateState::Error("ошибка".to_owned())
+        );
+    }
+
+    #[test]
+    fn prerelease_is_not_offered_as_a_stable_update() {
+        let body = r#"{"tag_name":"v0.2.0-beta", "prerelease":true}"#;
+        assert!(matches!(
+            parse_release_payload(body, "0.1.0", "windows", "x86_64"),
+            Ok(UpdateCheck::Unavailable(_))
+        ));
     }
 
     #[test]

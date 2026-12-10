@@ -150,9 +150,7 @@ impl AppShell {
                 prompt.update(cx, |prompt, cx| prompt.show(info, cx));
             }
             Ok(UpdateCheck::Current) => {}
-            Ok(UpdateCheck::Unavailable(reason)) => {
-                tracing::warn!("Проверка обновлений пропущена: {reason}");
-            }
+            Ok(UpdateCheck::Unavailable(_)) => {}
             Err(error) => {
                 tracing::warn!("Не удалось проверить обновления: {error}");
             }
