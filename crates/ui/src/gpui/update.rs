@@ -17,7 +17,7 @@ use super::selectable::{selectable_message, selectable_text};
 
 pub(crate) const SETTINGS_KEY: &str = "check_updates";
 const RELEASES_API_URL: &str = "https://api.github.com/repos/LikeKugi/finance-app/releases/latest";
-const RELEASES_PAGE_URL: &str = "https://github.com/LikeKugi/finance-app/releases";
+pub(crate) const RELEASES_PAGE_URL: &str = "https://github.com/LikeKugi/finance-app/releases";
 const USER_AGENT: &str = "FinanceApp";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -196,7 +196,7 @@ fn browser_command(url: &str) -> Result<(&'static str, Vec<String>), String> {
     }
 }
 
-fn open_download(url: &str) -> Result<(), String> {
+pub(crate) fn open_download(url: &str) -> Result<(), String> {
     let (program, arguments) = browser_command(url)?;
     Command::new(program)
         .args(arguments)
@@ -407,5 +407,14 @@ mod tests {
         ));
         assert!(browser_command(RELEASES_PAGE_URL).is_ok());
         assert!(browser_command("https://example.com/malware.exe").is_err());
+    }
+
+    #[test]
+    fn releases_page_browser_command_targets_project_releases() {
+        let (_, arguments) = browser_command(RELEASES_PAGE_URL).expect("GitHub URL is supported");
+        assert_eq!(
+            arguments.last().map(String::as_str),
+            Some("https://github.com/LikeKugi/finance-app/releases")
+        );
     }
 }

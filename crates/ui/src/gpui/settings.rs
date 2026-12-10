@@ -22,7 +22,7 @@ use gpui_kit::*;
 use rfd::AsyncFileDialog;
 
 use super::selectable::{selectable_message, selectable_text};
-use super::update::{UpdateAvailabilityPreference, SETTINGS_KEY};
+use super::update::{open_download, UpdateAvailabilityPreference, RELEASES_PAGE_URL, SETTINGS_KEY};
 
 const LIGHT_THEME_NAME: &str = "FinanceApp Light";
 const DARK_THEME_NAME: &str = "FinanceApp Dark";
@@ -153,6 +153,7 @@ pub(crate) struct SettingsPage {
     start_fullscreen_error: Option<String>,
     check_updates: bool,
     check_updates_error: Option<String>,
+    manual_update_error: Option<String>,
     message: Option<(String, bool)>,
     operation_message: Option<String>,
     busy: bool,
@@ -198,6 +199,7 @@ impl SettingsPage {
             start_fullscreen_error: start_fullscreen.error,
             check_updates: update_check.enabled,
             check_updates_error: update_check.error,
+            manual_update_error: None,
             message: None,
             operation_message: None,
             busy: false,
@@ -467,6 +469,11 @@ impl SettingsPage {
             }
             Err(error) => self.message = Some((error.to_string(), true)),
         }
+        cx.notify();
+    }
+
+    fn open_releases_page(&mut self, cx: &mut Context<Self>) {
+        self.manual_update_error = open_download(RELEASES_PAGE_URL).err();
         cx.notify();
     }
 
@@ -745,9 +752,23 @@ impl Render for SettingsPage {
                         "settings-update-check-note",
                         "Проверка выполняется при запуске приложения через GitHub Releases. Если доступна новая версия, в правом нижнем углу появится предложение скачать. Без сети приложение работает обычным образом.",
                     ))
+                    .child(
+                        div().flex().child(
+                            Button::new("check-updates-manually")
+                                .label("Проверить вручную")
+                                .on_click(cx.listener(|page, _, _, cx| page.open_releases_page(cx))),
+                        ),
+                    )
                     .when_some(self.check_updates_error.clone(), |p, text| {
                         p.child(selectable_message(
                             "settings-update-check-error",
+                            text,
+                            cx.theme().danger,
+                        ))
+                    })
+                    .when_some(self.manual_update_error.clone(), |p, text| {
+                        p.child(selectable_message(
+                            "settings-manual-update-error",
                             text,
                             cx.theme().danger,
                         ))
